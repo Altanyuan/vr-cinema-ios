@@ -13,7 +13,7 @@ targets:
     info:
       path: VRCinema/Resources/Info.plist
       properties:
-        CFBundleDisplayName: VR影院
+        CFBundleDisplayName: VRCinema
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         UILaunchScreen:
