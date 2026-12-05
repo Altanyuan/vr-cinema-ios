@@ -1,0 +1,109 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject private var store: LibraryStore
+    @State private var cacheBytes: Int64 = 0
+    @State private var importedBytes: Int64 = 0
+    @State private var showCalibration = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("播放") {
+                    Picker("默认显示模式", selection: $store.defaultModeRaw) {
+                        Text("自动（按宽高比）").tag(-1)
+                        ForEach(DisplayMode.allCases) { mode in
+                            Text(mode.title).tag(mode.rawValue)
+                        }
+                    }
+                    Toggle("畸变校正（眼镜模式）", isOn: $store.distortionOn)
+                }
+
+                Section("眼镜") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("瞳距")
+                            Spacer()
+                            Text(String(format: "%.3f", store.ipd))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $store.ipd, in: -0.12...0.12)
+                    }
+                    Button("瞳距校准") {
+                        showCalibration = true
+                    }
+                }
+
+                Section("字幕") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("字幕大小")
+                            Spacer()
+                            Text("\(Int(store.subtitleSize))")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $store.subtitleSize, in: 14...34)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("字幕位置（距底部）")
+                            Spacer()
+                            Text("\(Int(store.subtitleBottom))")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $store.subtitleBottom, in: 24...180)
+                    }
+                }
+
+                Section("存储") {
+                    HStack {
+                        Text("缓存占用")
+                        Spacer()
+                        Text(byteString(cacheBytes)).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("已导入视频")
+                        Spacer()
+                        Text(byteString(importedBytes)).foregroundStyle(.secondary)
+                    }
+                    Button("清理缓存", role: .destructive) {
+                        store.clearCache()
+                        refreshSizes()
+                    }
+                }
+
+                Section("关于") {
+                    HStack {
+                        Text("版本")
+                        Spacer()
+                        Text("0.1.0（M1）").foregroundStyle(.secondary)
+                    }
+                    Text("隐私：本 App 零收集、零上报、无广告、无统计 SDK。所有数据只存本机；除你主动打开的链接外，不发起网络请求。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("开源许可证：MIT。手机放入眼镜盒子时请顶部朝左，陀螺仪方向才正确；顶部朝右也可自动适配。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("设置")
+            .onAppear(perform: refreshSizes)
+            .fullScreenCover(isPresented: $showCalibration) {
+                CalibrationView(restoreOrientation: .portrait)
+                    .environmentObject(store)
+            }
+        }
+    }
+
+    private func refreshSizes() {
+        cacheBytes = store.cacheSizeBytes()
+        importedBytes = store.importedSizeBytes()
+    }
+
+    private func byteString(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}

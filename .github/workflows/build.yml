@@ -1,0 +1,59 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project VRCinema.xcodeproj \
+            -scheme VRCinema \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/VRCinema.app Payload/
+          zip -r VRCinema.ipa Payload
+          ls -lh VRCinema.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRCinema-ipa
+          path: VRCinema.ipa
+
+      - name: Publish to Release (m1)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view m1 >/dev/null 2>&1; then
+            gh release upload m1 VRCinema.ipa --clobber
+          else
+            gh release create m1 VRCinema.ipa \
+              --title "VR影院 M1" \
+              --notes "M1 里程碑构建：未签名 IPA，下载后用 SideStore 自签安装（见 README）。" \
+              --prerelease
+          fi

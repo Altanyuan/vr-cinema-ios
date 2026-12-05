@@ -1,0 +1,223 @@
+import Foundation
+
+/// 本地数据层：播放历史、链接收藏、设置、沙盒导入文件管理。
+/// 全部存本机，零收集、零上报。
+@MainActor
+final class LibraryStore: ObservableObject {
+    @Published var history: [HistoryRecord] = []
+    @Published var bookmarks: [LinkBookmark] = []
+
+    // 设置（UserDefaults 持久化）
+    @Published var defaultModeRaw: Int {
+        didSet { UserDefaults.standard.set(defaultModeRaw, forKey: "defaultModeRaw") }
+    }
+    @Published var ipd: Double {
+        didSet { UserDefaults.standard.set(ipd, forKey: "ipd") }
+    }
+    @Published var distortionOn: Bool {
+        didSet { UserDefaults.standard.set(distortionOn, forKey: "distortionOn") }
+    }
+    @Published var subtitleSize: Double {
+        didSet { UserDefaults.standard.set(subtitleSize, forKey: "subtitleSize") }
+    }
+    @Published var subtitleBottom: Double {
+        didSet { UserDefaults.standard.set(subtitleBottom, forKey: "subtitleBottom") }
+    }
+
+    private struct Persisted: Codable {
+        var history: [HistoryRecord]
+        var bookmarks: [LinkBookmark]
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+        defaultModeRaw = defaults.object(forKey: "defaultModeRaw") as? Int ?? -1
+        ipd = defaults.object(forKey: "ipd") as? Double ?? 0
+        distortionOn = defaults.object(forKey: "distortionOn") as? Bool ?? true
+        subtitleSize = defaults.object(forKey: "subtitleSize") as? Double ?? 20
+        subtitleBottom = defaults.object(forKey: "subtitleBottom") as? Double ?? 56
+        load()
+    }
+
+    // MARK: - 路径
+
+    static var documentsURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    static var videosDirectory: URL {
+        let url = documentsURL.appendingPathComponent("Videos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private var storeFileURL: URL {
+        Self.documentsURL.appendingPathComponent("store.json")
+    }
+
+    // MARK: - 持久化
+
+    private func load() {
+        guard let data = try? Data(contentsOf: storeFileURL),
+              let decoded = try? JSONDecoder().decode(Persisted.self, from: data) else { return }
+        history = decoded.history.sorted { $0.updatedAt > $1.updatedAt }
+        bookmarks = decoded.bookmarks.sorted { $0.addedAt > $1.addedAt }
+    }
+
+    private func save() {
+        let persisted = Persisted(history: history, bookmarks: bookmarks)
+        if let data = try? JSONEncoder().encode(persisted) {
+            try? data.write(to: storeFileURL, options: .atomic)
+        }
+    }
+
+    // MARK: - 历史 / 断点
+
+    func historyRecord(for item: MediaItem) -> HistoryRecord? {
+        history.first { $0.item.id == item.id }
+    }
+
+    func recordProgress(item: MediaItem, position: Double, duration: Double, mode: DisplayMode?) {
+        guard duration > 0, position >= 0 else { return }
+        let record = HistoryRecord(
+            item: item,
+            position: position,
+            duration: duration,
+            updatedAt: Date(),
+            modeRaw: mode?.rawValue ?? historyRecord(for: item)?.modeRaw
+        )
+        history.removeAll { $0.item.id == item.id }
+        history.insert(record, at: 0)
+        if history.count > 200 {
+            history = Array(history.prefix(200))
+        }
+        save()
+    }
+
+    func saveMode(item: MediaItem, mode: DisplayMode) {
+        guard var record = historyRecord(for: item) else { return }
+        record.modeRaw = mode.rawValue
+        history.removeAll { $0.item.id == item.id }
+        history.insert(record, at: 0)
+        save()
+    }
+
+    func removeHistory(_ record: HistoryRecord) {
+        history.removeAll { $0.id == record.id }
+        save()
+    }
+
+    func clearHistory() {
+        history = []
+        save()
+    }
+
+    // MARK: - 链接收藏
+
+    func addBookmark(title: String, url: String) {
+        bookmarks.removeAll { $0.url == url }
+        bookmarks.insert(LinkBookmark(id: UUID(), title: title, url: url, addedAt: Date()), at: 0)
+        save()
+    }
+
+    func removeBookmark(_ bookmark: LinkBookmark) {
+        bookmarks.removeAll { $0.id == bookmark.id }
+        save()
+    }
+
+    // MARK: - 沙盒导入文件
+
+    func sandboxVideos() -> [MediaItem] {
+        let dir = Self.videosDirectory
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let videos = files.filter {
+            ["mp4", "mov", "m4v"].contains($0.pathExtension.lowercased())
+        }
+        let sorted = videos.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a > b
+        }
+        return sorted.map {
+            MediaItem(source: .sandbox(filename: $0.lastPathComponent),
+                      title: $0.deletingPathExtension().lastPathComponent)
+        }
+    }
+
+    /// 从文件选择器导入视频到沙盒，返回条目；不支持的格式抛错给界面提示。
+    func importFile(from url: URL) throws -> MediaItem {
+        let ext = url.pathExtension.lowercased()
+        guard ["mp4", "mov", "m4v"].contains(ext) else {
+            throw NSError(domain: "VRCinema", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "暂不支持 .\(ext) 格式，M1 仅支持 MP4 / MOV（全格式在 M2）"
+            ])
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        var destination = Self.videosDirectory.appendingPathComponent(url.lastPathComponent)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            let base = url.deletingPathExtension().lastPathComponent
+            var counter = 1
+            repeat {
+                destination = Self.videosDirectory
+                    .appendingPathComponent("\(base)-\(counter).\(ext)")
+                counter += 1
+            } while FileManager.default.fileExists(atPath: destination.path)
+        }
+        try FileManager.default.copyItem(at: url, to: destination)
+        // 同名 SRT 字幕若在同目录，一并导入（手动选字幕时也走这里的目录）
+        return MediaItem(source: .sandbox(filename: destination.lastPathComponent),
+                         title: destination.deletingPathExtension().lastPathComponent)
+    }
+
+    func deleteSandboxFile(filename: String) {
+        let url = Self.videosDirectory.appendingPathComponent(filename)
+        try? FileManager.default.removeItem(at: url)
+        let srt = url.deletingPathExtension().appendingPathExtension("srt")
+        try? FileManager.default.removeItem(at: srt)
+        history.removeAll { $0.item.id == "sandbox:\(filename)" }
+        save()
+    }
+
+    // MARK: - 缓存
+
+    func cacheSizeBytes() -> Int64 {
+        var total: Int64 = 0
+        let fm = FileManager.default
+        let dirs = [fm.temporaryDirectory,
+                    fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]]
+        for dir in dirs {
+            if let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
+                for case let file as URL in enumerator {
+                    total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                }
+            }
+        }
+        return total
+    }
+
+    func clearCache() {
+        let fm = FileManager.default
+        let dirs = [fm.temporaryDirectory,
+                    fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]]
+        for dir in dirs {
+            let contents = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            for item in contents {
+                try? fm.removeItem(at: item)
+            }
+        }
+    }
+
+    func importedSizeBytes() -> Int64 {
+        var total: Int64 = 0
+        let fm = FileManager.default
+        if let enumerator = fm.enumerator(at: Self.videosDirectory, includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let file as URL in enumerator {
+                total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+        }
+        return total
+    }
+}
