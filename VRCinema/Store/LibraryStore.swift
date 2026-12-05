@@ -23,6 +23,10 @@ final class LibraryStore: ObservableObject {
     @Published var subtitleBottom: Double {
         didSet { UserDefaults.standard.set(subtitleBottom, forKey: "subtitleBottom") }
     }
+    /// 盒子服务器地址（host:port），服务器页拉视频列表用。
+    @Published var serverAddress: String {
+        didSet { UserDefaults.standard.set(serverAddress, forKey: "serverAddress") }
+    }
 
     private struct Persisted: Codable {
         var history: [HistoryRecord]
@@ -36,6 +40,7 @@ final class LibraryStore: ObservableObject {
         distortionOn = defaults.object(forKey: "distortionOn") as? Bool ?? true
         subtitleSize = defaults.object(forKey: "subtitleSize") as? Double ?? 20
         subtitleBottom = defaults.object(forKey: "subtitleBottom") as? Double ?? 56
+        serverAddress = defaults.string(forKey: "serverAddress") ?? "192.168.1.12:18081"
         load()
     }
 

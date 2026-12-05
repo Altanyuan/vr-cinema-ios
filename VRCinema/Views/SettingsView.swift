@@ -58,6 +58,21 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("服务器") {
+                    HStack {
+                        Text("盒子地址")
+                        Spacer()
+                        TextField("192.168.1.12:18081", text: $store.serverAddress)
+                            .multilineTextAlignment(.trailing)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+                    }
+                    Text("服务器页从这个地址拉盒子里的视频列表，手机和盒子需在同一 WiFi。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("存储") {
                     HStack {
                         Text("缓存占用")

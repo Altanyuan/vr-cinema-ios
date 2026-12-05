@@ -42,10 +42,13 @@ struct ContentView: View {
         TabView {
             LibraryView()
                 .tabItem { Label("媒体库", systemImage: "film.stack") }
+            ServerView()
+                .tabItem { Label("服务器", systemImage: "server.rack") }
             HistoryView()
                 .tabItem { Label("历史", systemImage: "clock.arrow.circlepath") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
+        .tint(Color(red: 1.0, green: 0.67, blue: 0.24))
     }
 }
