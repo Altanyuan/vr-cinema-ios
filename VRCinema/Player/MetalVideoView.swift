@@ -22,13 +22,14 @@ final class RenderState: ObservableObject {
     var dragYaw: Float = 0
     var dragPitch: Float = 0
 
-    func resetView() {
+    /// 重置画面：回到当前场景的对齐默认大小/距离（影院盖住原银幕等）。
+    func resetView(scene: VirtualScene = .black) {
         dragYaw = 0
         dragPitch = 0
         scale = 1
         yOffset = 0
-        screenSize = 4.8
-        screenDistance = 4.2
+        screenSize = scene.defaultScreenSize
+        screenDistance = scene.defaultScreenDistance
     }
 }
 
@@ -61,6 +62,10 @@ struct RenderUniforms {
     var transition: SIMD4<Float> = SIMD4<Float>(1, 1, 0, 0)
     /// x 上一张图宽高比；其余保留。
     var extra: SIMD4<Float> = SIMD4<Float>(16.0 / 9.0, 0, 0, 0)
+    /// 烧录黑边裁剪矩形（UV，x0/y0 左上、x1/y1 右下，y 向下），
+    /// (0,0,1,1) 为不裁剪。竖屏容器里 letterbox 的横屏视频靠它
+    /// 把画面区裁出来，巨幕按画面比例生成而不是按容器比例成竖条。
+    var cropRect: SIMD4<Float> = SIMD4<Float>(0, 0, 1, 1)
 }
 
 /// 一帧的渲染输入：当前帧 + 幻灯淡入的上一帧与过渡参数。
@@ -200,6 +205,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var depthEstimator: DepthEstimator?
     private var ambientRGB = SIMD3<Float>(0.25, 0.28, 0.35)
     private var ambientIntensity: Float = 0.35
+    /// 烧录黑边裁剪状态：平滑后的裁剪矩形（UV）与上次分析的帧尺寸。
+    /// 帧尺寸变化（换视频）时重置，避免上一条视频的黑边串到下一条。
+    private var cropRect = SIMD4<Float>(0, 0, 1, 1)
+    private var cropBufferSize = CGSize.zero
     /// 静图转3D：已提交深度推理的帧指针，同一张图只推理一次。
     private var lastDepthBuffer: UnsafeMutableRawPointer?
     private var lastResetBuffer: UnsafeMutableRawPointer?
@@ -292,9 +301,41 @@ final class Renderer: NSObject, MTKViewDelegate {
         uniforms.ipd = Float(renderState.ipd)
         uniforms.scale = Float(renderState.scale)
         uniforms.yOffset = Float(renderState.yOffset)
-        let videoSize = source.frameSize
-        if videoSize.width > 0, videoSize.height > 0 {
-            uniforms.videoAspect = Float(videoSize.width / videoSize.height)
+        // 宽高比以实际帧缓冲为准（采样真值），引擎元数据只作无帧时兜底。
+        // 普通/转3D 视频额外检测烧录黑边：竖屏容器里 letterbox 的横屏
+        // 视频若按容器比例建巨幕会变成竖条黑矩形（v0.8.0 真机 bug），
+        // 裁出画面区后巨幕按画面比例生成、只留细边框。照片/全景/左右
+        // 上下3D 不裁剪，避免误伤。
+        let cropActive = (renderState.mode == .normal
+                          || renderState.mode == .convert3D)
+            && !source.isStaticImage
+        if let pixelBuffer {
+            let bufferWidth = CVPixelBufferGetWidth(pixelBuffer)
+            let bufferHeight = CVPixelBufferGetHeight(pixelBuffer)
+            if bufferWidth > 0, bufferHeight > 0 {
+                let bufferSize = CGSize(width: bufferWidth, height: bufferHeight)
+                if bufferSize != cropBufferSize {
+                    cropBufferSize = bufferSize
+                    cropRect = SIMD4<Float>(0, 0, 1, 1)
+                }
+                if cropActive, frameCounter % 30 == 0 {
+                    updateCropRect(pixelBuffer: pixelBuffer)
+                }
+                let bufferAspect = Float(bufferWidth) / Float(bufferHeight)
+                if cropActive {
+                    let cropW = max(cropRect.z - cropRect.x, 0.05)
+                    let cropH = max(cropRect.w - cropRect.y, 0.05)
+                    uniforms.videoAspect = bufferAspect * cropW / cropH
+                    uniforms.cropRect = cropRect
+                } else {
+                    uniforms.videoAspect = bufferAspect
+                }
+            }
+        } else {
+            let videoSize = source.frameSize
+            if videoSize.width > 0, videoSize.height > 0 {
+                uniforms.videoAspect = Float(videoSize.width / videoSize.height)
+            }
         }
         let drawableSize = view.drawableSize
         if drawableSize.height > 0 {
@@ -366,6 +407,84 @@ final class Renderer: NSObject, MTKViewDelegate {
             .bgra8Unorm, width, height, 0, &cvTexture)
         guard status == kCVReturnSuccess, let cvTexture else { return nil }
         return CVMetalTextureGetTexture(cvTexture)
+    }
+
+    /// 烧录黑边检测：网格采样行/列亮度，找近纯黑的上下/左右边带。
+    /// 只接受近似对称的边带（letterbox/pillarbox 特征）且画面区不小于
+    /// 35%，防夜景/暗场误裁；结果 EMA 平滑（裁入慢、回退快）。
+    /// 黑边里有字幕/台标时该行最大值抬高、判为非黑边，宁可不裁
+    /// 也不把字幕裁掉。
+    private func updateCropRect(pixelBuffer: CVPixelBuffer) {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer)
+                == kCVPixelFormatType_32BGRA else { return }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 64, height > 64 else { return }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer)
+        else { return }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+        func luminance(x: Int, y: Int) -> Float {
+            let offset = y * bytesPerRow + x * 4
+            return (Float(bytes[offset + 2]) * 0.2126
+                    + Float(bytes[offset + 1]) * 0.7152
+                    + Float(bytes[offset]) * 0.0722) / 255.0
+        }
+        let bands = 90
+        let samples = 48
+        var rowBlack = [Bool](repeating: false, count: bands)
+        for band in 0..<bands {
+            let y = min(height - 1, (band * 2 + 1) * height / (bands * 2))
+            var sum: Float = 0
+            var peak: Float = 0
+            for i in 0..<samples {
+                let x = min(width - 1, (i * 2 + 1) * width / (samples * 2))
+                let lum = luminance(x: x, y: y)
+                sum += lum
+                peak = max(peak, lum)
+            }
+            rowBlack[band] = sum / Float(samples) < 0.015 && peak < 0.06
+        }
+        var colBlack = [Bool](repeating: false, count: bands)
+        for band in 0..<bands {
+            let x = min(width - 1, (band * 2 + 1) * width / (bands * 2))
+            var sum: Float = 0
+            var peak: Float = 0
+            for i in 0..<samples {
+                let y = min(height - 1, (i * 2 + 1) * height / (samples * 2))
+                let lum = luminance(x: x, y: y)
+                sum += lum
+                peak = max(peak, lum)
+            }
+            colBlack[band] = sum / Float(samples) < 0.015 && peak < 0.06
+        }
+        func contentRange(_ black: [Bool]) -> (Float, Float) {
+            var first = 0
+            while first < black.count, black[first] { first += 1 }
+            // 全黑帧（转场/片头）不裁
+            if first >= black.count - 1 { return (0, 1) }
+            var last = black.count - 1
+            while last > first, black[last] { last -= 1 }
+            if first == 0, last == black.count - 1 { return (0, 1) }
+            let lo = Float(first) / Float(black.count)
+            let hi = Float(last + 1) / Float(black.count)
+            guard abs(lo - (1 - hi)) < 0.06, hi - lo >= 0.35 else {
+                return (0, 1)
+            }
+            guard lo > 0.03 || hi < 0.97 else { return (0, 1) }
+            return (lo, hi)
+        }
+        let (top, bottom) = contentRange(rowBlack)
+        let (left, right) = contentRange(colBlack)
+        let target = SIMD4<Float>(left, top, right, bottom)
+        let alpha: Float = target == SIMD4<Float>(0, 0, 1, 1) ? 0.5 : 0.25
+        cropRect += (target - cropRect) * alpha
+        if cropRect.x < 0.004, cropRect.y < 0.004,
+           cropRect.z > 0.996, cropRect.w > 0.996 {
+            cropRect = SIMD4<Float>(0, 0, 1, 1)
+        }
     }
 
     /// 场景环境光：低频网格采样当前 BGRA 帧平均色并平滑，

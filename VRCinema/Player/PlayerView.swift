@@ -114,10 +114,10 @@ struct PlayerView: View {
             decideInitialModeIfNeeded(size: engine.videoSize)
         }
         .onChange(of: renderState.screenSize) { _, value in
-            store.virtualScreenSize = value
+            store.setScreenSize(value, for: renderState.scene)
         }
         .onChange(of: renderState.screenDistance) { _, value in
-            store.virtualScreenDistance = value
+            store.setScreenDistance(value, for: renderState.scene)
         }
         .onChange(of: renderState.stereoStrength) { _, value in
             store.stereoStrength = value
@@ -158,8 +158,8 @@ struct PlayerView: View {
         renderState.ipd = store.ipd
         renderState.distortion = store.distortionOn
         renderState.scene = VirtualScene(rawValue: store.virtualSceneRaw) ?? .black
-        renderState.screenSize = min(max(store.virtualScreenSize, 2.4), 8.0)
-        renderState.screenDistance = min(max(store.virtualScreenDistance, 2.5), 8.0)
+        renderState.screenSize = store.screenSize(for: renderState.scene)
+        renderState.screenDistance = store.screenDistance(for: renderState.scene)
         renderState.stereoStrength = min(max(store.stereoStrength, 0), 2)
         gazeController.gazeEnabled = store.gazeSelectionOn
         gazeController.nodEnabled = store.nodConfirmOn
@@ -195,8 +195,9 @@ struct PlayerView: View {
         store.ipd = renderState.ipd
         store.distortionOn = renderState.distortion
         store.virtualSceneRaw = renderState.scene.rawValue
-        store.virtualScreenSize = renderState.screenSize
-        store.virtualScreenDistance = renderState.screenDistance
+        store.setScreenSize(renderState.screenSize, for: renderState.scene)
+        store.setScreenDistance(renderState.screenDistance,
+                                for: renderState.scene)
         store.stereoStrength = renderState.stereoStrength
         OrientationLock.set(.portrait)
     }
@@ -794,6 +795,10 @@ struct PlayerView: View {
     private func setScene(_ scene: VirtualScene) {
         touch()
         renderState.scene = scene
+        // 每场景独立巨幕尺寸：切场景载入该场景上次微调值，
+        // 首次进入用对齐默认值（影院盖住原银幕等）。
+        renderState.screenSize = store.screenSize(for: scene)
+        renderState.screenDistance = store.screenDistance(for: scene)
         gazeController.currentScene = scene
         store.virtualSceneRaw = scene.rawValue
         // 场景是普通视频的虚拟巨幕：选中非纯黑场景时自动切普通模式
@@ -946,7 +951,7 @@ struct PlayerView: View {
                         }
                     }
                     Button("重置画面") {
-                        renderState.resetView()
+                        renderState.resetView(scene: renderState.scene)
                         pinchBaseScale = 1
                     }
                 }

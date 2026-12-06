@@ -70,6 +70,29 @@ enum VirtualScene: Int, Codable, CaseIterable, Identifiable, Hashable {
         case .outdoor: return "tree.fill"
         }
     }
+
+    /// 每场景巨幕对齐默认值（米）：按真实环境照片里落位点测算，
+    /// 影院默认 4.0m/4.4m 完整盖住照片原银幕（16:9、2.39:1、4:3
+    /// 均覆盖，Python 投影复核），客厅对准壁炉上方投影位，户外
+    /// 落在草原地平线上方。用户滑杆在此基础上微调并按场景持久化，
+    /// 「重置画面」回到当前场景的对齐默认值。
+    var defaultScreenSize: Double {
+        switch self {
+        case .black: return 4.8
+        case .cinema: return 4.0
+        case .livingRoom: return 3.2
+        case .outdoor: return 5.2
+        }
+    }
+
+    var defaultScreenDistance: Double {
+        switch self {
+        case .black: return 4.2
+        case .cinema: return 4.4
+        case .livingRoom: return 3.6
+        case .outdoor: return 5.0
+        }
+    }
 }
 
 /// 一个可播放的视频条目，来源分相册 / 沙盒导入 / 在线直链。

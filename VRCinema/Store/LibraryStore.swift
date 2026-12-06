@@ -94,6 +94,34 @@ final class LibraryStore: ObservableObject {
         load()
     }
 
+    // MARK: - 每场景巨幕尺寸（按场景持久化，缺省用对齐默认值）
+
+    func screenSize(for scene: VirtualScene) -> Double {
+        let key = "virtualScreenSize.\(scene.rawValue)"
+        let value = UserDefaults.standard.object(forKey: key) as? Double
+            ?? scene.defaultScreenSize
+        return min(max(value, 2.4), 8.0)
+    }
+
+    func setScreenSize(_ value: Double, for scene: VirtualScene) {
+        UserDefaults.standard.set(value,
+                                  forKey: "virtualScreenSize.\(scene.rawValue)")
+        virtualScreenSize = value
+    }
+
+    func screenDistance(for scene: VirtualScene) -> Double {
+        let key = "virtualScreenDistance.\(scene.rawValue)"
+        let value = UserDefaults.standard.object(forKey: key) as? Double
+            ?? scene.defaultScreenDistance
+        return min(max(value, 2.5), 8.0)
+    }
+
+    func setScreenDistance(_ value: Double, for scene: VirtualScene) {
+        UserDefaults.standard.set(value,
+                                  forKey: "virtualScreenDistance.\(scene.rawValue)")
+        virtualScreenDistance = value
+    }
+
     // MARK: - 路径
 
     static var documentsURL: URL {

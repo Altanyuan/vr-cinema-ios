@@ -29,6 +29,9 @@ struct Uniforms {
     float4 transition;
     // x 上一张图宽高比（淡入时按比例适配，避免拉伸）；其余保留
     float4 extra;
+    // 烧录黑边裁剪矩形（UV，xy 左上、zw 右下，y 向下），
+    // (0,0,1,1) 为不裁剪。与 Swift 侧 RenderUniforms 末尾字段一致。
+    float4 cropRect;
 };
 
 struct VertexOut {
@@ -135,7 +138,15 @@ static ScreenMetrics makeScreenMetrics(constant Uniforms &u) {
     }
     ScreenMetrics metrics;
     metrics.halfSize = float2(width, height) * 0.5;
-    metrics.centerY = 0.18 + u.yOffset * 1.4;
+    // 每场景巨幕中心高度（米）：对齐真实环境照片落位点——影院对准
+    // 原银幕中心、客厅对准壁炉上方投影位、户外落在地平线上方；
+    // 与 Swift 侧 VirtualScene 默认大小/距离配套（4.0/4.4、3.2/3.6、
+    // 5.2/5.0），用户上下偏移在此基础上微调。
+    float sceneCenterY = 0.18;
+    if (u.scene == 1) sceneCenterY = 0.30;
+    else if (u.scene == 2) sceneCenterY = 0.35;
+    else if (u.scene == 3) sceneCenterY = 0.30;
+    metrics.centerY = sceneCenterY + u.yOffset * 1.4;
     metrics.dist = dist;
     metrics.radius = max(width * 1.65, dist * 1.35);
     return metrics;
@@ -817,6 +828,15 @@ static float2 kenBurnsUV(float2 uv, constant Uniforms &u) {
     return clamp(result, float2(0.001), float2(0.999));
 }
 
+/// 烧录黑边裁剪：把画面区 UV 映射进裁剪矩形（渲染器检测的
+/// letterbox/pillarbox 边带）。仅普通/转3D 模式，cropRect 为
+/// (0,0,1,1) 时恒等。巨幕宽高比已按裁剪后画面比例生成，
+/// 这里只负责采样对齐，两者配套才不出现大面积黑边。
+static float2 applyCrop(float2 uv, constant Uniforms &u) {
+    if (u.mode != 0 && u.mode != 5) return uv;
+    return u.cropRect.xy + uv * (u.cropRect.zw - u.cropRect.xy);
+}
+
 /// 采样当前帧，幻灯切换时与上一张交叉淡化。上一张按自身宽高比
 /// 在当前画面矩形内适配（fit-inside），比例不同也不拉伸，
 /// 适配范围外按黑色淡出。视频路径 fade=1，直通当前帧。
@@ -913,7 +933,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
             if (abs(screen.q.x) <= 1.0 && abs(screen.q.y) <= 1.0) {
                 float2 sampleUV = float2(screen.q.x * 0.5 + 0.5,
                                          0.5 - screen.q.y * 0.5);
-                sampleUV = kenBurnsUV(sampleUV, u);
+                sampleUV = applyCrop(kenBurnsUV(sampleUV, u), u);
                 sampleUV = stereoWarpUV(sampleUV, eye, depthTex, u);
                 color = sampleFrame(tex, prevTex, sampleUV, u);
                 // 银幕轻微反光 + 边缘内阴影/环境光描边，让画面像在
@@ -1008,6 +1028,8 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
     }
     // 转3D 平面路径（纯黑场景）：深度 warp 后采样；其余模式 convert3D=0 直通。
     // 图片幻灯：Ken Burns 采样窗（普通/转3D）+ 与上一张交叉淡化。
-    float2 finalUV = stereoWarpUV(kenBurnsUV(sampleUV, u), eye, depthTex, u);
+    // 视频烧录黑边：applyCrop 裁到画面区（普通/转3D，余模式恒等）。
+    float2 finalUV = stereoWarpUV(applyCrop(kenBurnsUV(sampleUV, u), u),
+                                  eye, depthTex, u);
     return float4(sampleFrame(tex, prevTex, finalUV, u), 1.0);
 }
