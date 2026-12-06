@@ -339,8 +339,7 @@ final class PlayerEngine: ObservableObject {
         let asset = item.asset
         Task { @MainActor in
             func infos(for characteristic: AVMediaCharacteristic) async -> [MediaTrackInfo] {
-                guard let group = try? await asset.loadMediaSelectionGroup(
-                    forMediaCharacteristic: characteristic) else { return [] }
+                guard let group = try? await asset.loadMediaSelectionGroup(for: characteristic) else { return [] }
                 return group.options.enumerated().map { index, option in
                     MediaTrackInfo(
                         id: index,
@@ -355,11 +354,11 @@ final class PlayerEngine: ObservableObject {
             guard loadGeneration == generation, !usingFFmpeg else { return }
             audioTracks = audios
             subtitleTracks = subtitles
-            if let group = try? await asset.loadMediaSelectionGroup(forMediaCharacteristic: .audible),
+            if let group = try? await asset.loadMediaSelectionGroup(for: .audible),
                let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
                 selectedAudioID = group.options.firstIndex(of: selected)
             }
-            if let group = try? await asset.loadMediaSelectionGroup(forMediaCharacteristic: .legible),
+            if let group = try? await asset.loadMediaSelectionGroup(for: .legible),
                let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
                 selectedSubtitleID = group.options.firstIndex(of: selected)
             } else {
@@ -377,8 +376,7 @@ final class PlayerEngine: ObservableObject {
         } else if let item = currentItem {
             let asset = item.asset
             Task { @MainActor in
-                if let group = try? await asset.loadMediaSelectionGroup(
-                    forMediaCharacteristic: .audible),
+                if let group = try? await asset.loadMediaSelectionGroup(for: .audible),
                    group.options.indices.contains(id) {
                     item.select(group.options[id], in: group)
                 }
@@ -394,8 +392,7 @@ final class PlayerEngine: ObservableObject {
         } else if let item = currentItem {
             let asset = item.asset
             Task { @MainActor in
-                if let group = try? await asset.loadMediaSelectionGroup(
-                    forMediaCharacteristic: .legible) {
+                if let group = try? await asset.loadMediaSelectionGroup(for: .legible) {
                     if let id, group.options.indices.contains(id) {
                         item.select(group.options[id], in: group)
                     } else {

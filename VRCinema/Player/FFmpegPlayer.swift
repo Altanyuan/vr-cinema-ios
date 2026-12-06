@@ -760,7 +760,8 @@ final class FFmpegBackend {
                                       nil, nil, 0) >= 0, let hwDevice {
                 ctx.pointee.hw_device_ctx = av_buffer_ref(hwDevice)
                 ctx.pointee.get_format = ffmpegGetFormat
-                av_buffer_unref(&hwDevice)
+                var hwToFree: UnsafeMutablePointer<AVBufferRef>? = hwDevice
+                av_buffer_unref(&hwToFree)
             }
         }
         guard avcodec_open2(ctx, codec, nil) >= 0 else {
@@ -790,7 +791,7 @@ final class FFmpegBackend {
             ffFreeFrame(cpuFrame)
         }
 
-        var sws: UnsafeMutablePointer<SwsContext>?
+        var sws: OpaquePointer?
         var swsSrcFormat = AV_PIX_FMT_NONE
         var swsWidth = 0
         var swsHeight = 0
@@ -863,7 +864,7 @@ final class FFmpegBackend {
         frame: UnsafeMutablePointer<AVFrame>,
         cpuFrame: UnsafeMutablePointer<AVFrame>,
         timeBase: Double,
-        sws: inout UnsafeMutablePointer<SwsContext>?,
+        sws: inout OpaquePointer?,
         swsSrcFormat: inout AVPixelFormat,
         swsWidth: inout Int,
         swsHeight: inout Int,
@@ -988,7 +989,7 @@ final class FFmpegBackend {
 
         var codec: UnsafeMutablePointer<AVCodecContext>?
         var codecStreamIndex: Int?
-        var swr: UnsafeMutablePointer<SwrContext>?
+        var swr: OpaquePointer?
         var swrInFormat = AV_SAMPLE_FMT_NONE
         var swrInRate: Int32 = 0
         var swrInChannels: Int32 = 0
@@ -1112,7 +1113,7 @@ final class FFmpegBackend {
         frame: UnsafeMutablePointer<AVFrame>,
         fmt: UnsafeMutablePointer<AVFormatContext>,
         codecStreamIndex: Int?,
-        swr: inout UnsafeMutablePointer<SwrContext>?,
+        swr: inout OpaquePointer?,
         swrInFormat: inout AVSampleFormat,
         swrInRate: inout Int32,
         swrInChannels: inout Int32
@@ -1144,7 +1145,7 @@ final class FFmpegBackend {
                 if inLayout.nb_channels <= 0 {
                     av_channel_layout_default(&inLayout, inChannels)
                 }
-                var newSwr: UnsafeMutablePointer<SwrContext>?
+                var newSwr: OpaquePointer?
                 let allocResult = swr_alloc_set_opts2(
                     &newSwr, &outLayout, AV_SAMPLE_FMT_FLT, 48_000,
                     &inLayout, inFormat, inRate, 0, nil)
