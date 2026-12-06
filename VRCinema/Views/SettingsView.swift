@@ -35,6 +35,15 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("眼镜操控") {
+                    Toggle("注视选择", isOn: $store.gazeSelectionOn)
+                    Toggle("点头确认 / 摇头关闭", isOn: $store.nodConfirmOn)
+                        .disabled(!store.gazeSelectionOn)
+                    Text("眼镜模式下单击屏幕或低头停留约 0.7 秒唤出注视菜单，用屏幕中央准星盯住按钮约 1 秒触发（播放/暂停、快进快退、场景切换、退出）；点头立即确认当前按钮，摇头关闭菜单。眼镜模式下快速横滑快进/快退，右边缘上下滑调音量、左边缘调亮度。误触多时可关点头确认，只用注视停留。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("字幕") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -103,7 +112,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("0.4.0（虚拟巨幕场景）").foregroundStyle(.secondary)
+                        Text("0.5.0（注视操控）").foregroundStyle(.secondary)
                     }
                     Text("隐私：本 App 零收集、零上报、无广告、无统计 SDK。所有数据只存本机；除你主动打开的链接外，不发起网络请求。")
                         .font(.footnote)

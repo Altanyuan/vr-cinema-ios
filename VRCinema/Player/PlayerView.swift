@@ -30,6 +30,10 @@ struct PlayerView: View {
     @State private var hudHideToken = 0
     @State private var dragZone: DragZone?
     @State private var dragStartValue: Double = 0
+    @State private var dragStartTime: Date?
+    // 注视选择控制器（不由本视图观察，overlay 子视图单独观察，
+    // 避免 60Hz 姿态更新重渲染整个播放页）
+    @State private var gazeController = GazeController()
 
     private enum HUDKind { case volume, brightness }
     private enum DragZone { case brightness, volume, view }
@@ -64,6 +68,9 @@ struct PlayerView: View {
                 adjustmentPanel
             }
             hudOverlay
+            if renderState.glasses, store.gazeSelectionOn {
+                GazeMenuOverlay(controller: gazeController)
+            }
             if let toast {
                 VStack {
                     Text(toast)
@@ -112,6 +119,20 @@ struct PlayerView: View {
         .onChange(of: renderState.screenDistance) { _, value in
             store.virtualScreenDistance = value
         }
+        .onChange(of: renderState.glasses) { _, glasses in
+            gazeController.glassesMode = glasses
+            if !glasses { gazeController.closeMenu() }
+        }
+        .onChange(of: store.gazeSelectionOn) { _, on in
+            gazeController.gazeEnabled = on
+            if !on { gazeController.closeMenu() }
+        }
+        .onChange(of: store.nodConfirmOn) { _, on in
+            gazeController.nodEnabled = on
+        }
+        .onChange(of: engine.isPlaying) { _, playing in
+            gazeController.isPlaying = playing
+        }
         .onReceive(hideTimer) { _ in
             if showControls, !showPanel, engine.isPlaying,
                Date().timeIntervalSince(lastInteraction) > 3 {
@@ -142,6 +163,18 @@ struct PlayerView: View {
         renderState.scene = VirtualScene(rawValue: store.virtualSceneRaw) ?? .black
         renderState.screenSize = min(max(store.virtualScreenSize, 2.4), 8.0)
         renderState.screenDistance = min(max(store.virtualScreenDistance, 2.5), 8.0)
+        gazeController.gazeEnabled = store.gazeSelectionOn
+        gazeController.nodEnabled = store.nodConfirmOn
+        gazeController.glassesMode = renderState.glasses
+        gazeController.currentScene = renderState.scene
+        gazeController.isPlaying = engine.isPlaying
+        gazeController.onAction = { action in
+            handleGazeAction(action)
+        }
+        let controller = gazeController
+        motion.onPose = { yaw, pitch in
+            controller.updatePose(yaw: yaw, pitch: pitch)
+        }
         motion.start()
         engine.start()
         loadAutoSubtitle()
@@ -153,6 +186,8 @@ struct PlayerView: View {
             UIScreen.main.brightness = originalBrightness
             self.originalBrightness = nil
         }
+        motion.onPose = nil
+        gazeController.closeMenu()
         engine.teardown()
         motion.stop()
         store.ipd = renderState.ipd
@@ -216,8 +251,15 @@ struct PlayerView: View {
                         SpatialTapGesture(count: 1)
                             .onEnded { _ in
                                 touch()
-                                withAnimation { showControls.toggle() }
-                                if !showControls { showPanel = false }
+                                if renderState.glasses, store.gazeSelectionOn {
+                                    // 眼镜模式单击唤出/关闭注视菜单
+                                    showControls = false
+                                    showPanel = false
+                                    gazeController.toggleMenu()
+                                } else {
+                                    withAnimation { showControls.toggle() }
+                                    if !showControls { showPanel = false }
+                                }
                             }
                     )
             )
@@ -225,6 +267,7 @@ struct PlayerView: View {
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
                         touch()
+                        if dragStartTime == nil { dragStartTime = Date() }
                         // 按拖动起始点分工：左边缘 15% 调亮度、右边缘 15% 调音量、
                         // 中间转视角。与单击/双击/捏合共用原手势层，不新增冲突。
                         if dragZone == nil {
@@ -254,12 +297,33 @@ struct PlayerView: View {
                             renderState.dragPitch = min(max(renderState.dragPitch, -1.4), 1.4)
                         }
                     }
-                    .onEnded { _ in
-                        if dragZone == .view || dragZone == nil {
+                    .onEnded { value in
+                        // 眼镜模式手势操控：中间区快速横滑快进/快退 10 秒
+                        // （右滑快进、左滑后退），阈值从严防与转视角误触；
+                        // 触发后视角恢复拖动前位置。
+                        let flickDuration = dragStartTime.map {
+                            Date().timeIntervalSince($0)
+                        } ?? 1
+                        let horizontal = abs(value.translation.width)
+                        let vertical = abs(value.translation.height)
+                        if renderState.glasses, dragZone == .view,
+                           horizontal > 110, horizontal > vertical * 2.5,
+                           flickDuration < 0.35 {
+                            renderState.dragYaw = dragBaseYaw
+                            renderState.dragPitch = dragBasePitch
+                            if value.translation.width > 0 {
+                                engine.seek(by: 10)
+                                showToast("+10 秒")
+                            } else {
+                                engine.seek(by: -10)
+                                showToast("-10 秒")
+                            }
+                        } else if dragZone == .view || dragZone == nil {
                             dragBaseYaw = renderState.dragYaw
                             dragBasePitch = renderState.dragPitch
                         }
                         dragZone = nil
+                        dragStartTime = nil
                         scheduleHideHUD()
                     }
             )
@@ -688,6 +752,7 @@ struct PlayerView: View {
     private func setScene(_ scene: VirtualScene) {
         touch()
         renderState.scene = scene
+        gazeController.currentScene = scene
         store.virtualSceneRaw = scene.rawValue
         // 场景是普通视频的虚拟巨幕：选中非纯黑场景时自动切普通模式，
         // 切到全景/3D 时保留场景选择，回到普通模式自动恢复。
@@ -695,6 +760,36 @@ struct PlayerView: View {
             setMode(.normal)
         }
         showToast(scene == .black ? "纯黑" : "\(scene.title)场景")
+    }
+
+    // MARK: - 注视菜单动作
+
+    private func handleGazeAction(_ action: GazeAction) {
+        touch()
+        switch action {
+        case .seekBack:
+            engine.seek(by: -10)
+            showToast("-10 秒")
+        case .playPause:
+            engine.togglePlay()
+        case .seekForward:
+            engine.seek(by: 10)
+            showToast("+10 秒")
+        case .exit:
+            dismiss()
+        case .scene(let scene):
+            setScene(scene)
+        case .recenter:
+            motion.recenter()
+            renderState.dragYaw = 0
+            renderState.dragPitch = 0
+            dragBaseYaw = 0
+            dragBasePitch = 0
+            gazeController.reanchor()
+            showToast("已回正")
+        case .close:
+            break // 控制器已关闭菜单
+        }
     }
 
     // MARK: - 画面调节面板
