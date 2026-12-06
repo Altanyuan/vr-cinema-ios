@@ -846,6 +846,8 @@ struct PlayerView: View {
             showToast("已回正")
         case .close:
             break // 控制器已关闭菜单
+        case .previousPhoto, .nextPhoto, .cycleInterval, .cyclePhotoMode:
+            break // 图片幻灯专用动作，视频页不会出现
         }
     }
 

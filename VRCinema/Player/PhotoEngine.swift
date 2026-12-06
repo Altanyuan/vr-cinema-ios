@@ -28,7 +28,7 @@ final class PhotoEngine: ObservableObject, FrameProviding {
     var kenBurnsOn = true
 
     private var current: LoadedImage?
-    private var previous: LoadedImage?
+    private var previousImage: LoadedImage?
     private var transitionStart: Date?
     private var cache: [String: LoadedImage] = [:]
     private var cacheOrder: [String] = []
@@ -135,10 +135,10 @@ final class PhotoEngine: ObservableObject, FrameProviding {
 
     private func display(_ image: LoadedImage, at target: Int) {
         if let current, current.buffer !== image.buffer {
-            previous = current
+            previousImage = current
             transitionStart = Date()
         } else {
-            previous = nil
+            previousImage = nil
             transitionStart = nil
         }
         current = image
@@ -169,7 +169,7 @@ final class PhotoEngine: ObservableObject, FrameProviding {
             let evicted = cacheOrder.removeFirst()
             // 当前显示与淡入中的上一张不淘汰
             if cache[evicted]?.buffer === current?.buffer
-                || cache[evicted]?.buffer === previous?.buffer {
+                || cache[evicted]?.buffer === previousImage?.buffer {
                 cacheOrder.append(evicted)
                 break
             }
@@ -193,11 +193,11 @@ final class PhotoEngine: ObservableObject, FrameProviding {
         lastFrameTime = now
 
         var fade: Float = 1
-        if let transitionStart, previous != nil {
+        if let transitionStart, previousImage != nil {
             let elapsed = now.timeIntervalSince(transitionStart)
             fade = Float(min(max(elapsed / Self.fadeDuration, 0), 1))
             if fade >= 1 {
-                previous = nil
+                previousImage = nil
                 self.transitionStart = nil
             }
         }
@@ -224,13 +224,13 @@ final class PhotoEngine: ObservableObject, FrameProviding {
         }
 
         let previousAspect: Float
-        if let previous, previous.size.height > 0 {
-            previousAspect = Float(previous.size.width / previous.size.height)
+        if let previousImage, previousImage.size.height > 0 {
+            previousAspect = Float(previousImage.size.width / previousImage.size.height)
         } else {
             previousAspect = Float(frameSize.width / max(frameSize.height, 1))
         }
         return FrameSnapshot(current: current?.buffer,
-                             previous: previous?.buffer,
+                             previous: previousImage?.buffer,
                              fade: fade,
                              kenBurnsZoom: zoom,
                              kenBurnsOffset: offset,
