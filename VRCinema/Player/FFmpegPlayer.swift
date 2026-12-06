@@ -258,6 +258,7 @@ final class FFmpegBackend {
     private let audioFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
     private let audioLock = NSLock()
     private var audioEngineStarted = false
+    private var volume: Double = 1.0
 
     init(urlString: String, isRemote: Bool, initialPosition: Double, rate: Double) {
         self.urlString = urlString
@@ -333,6 +334,13 @@ final class FFmpegBackend {
         cond.unlock()
         audioLock.lock()
         playerNode.pause()
+        audioLock.unlock()
+    }
+
+    func setVolume(_ newVolume: Double) {
+        audioLock.lock()
+        volume = min(max(newVolume, 0), 1)
+        audioEngine.mainMixerNode.outputVolume = Float(volume)
         audioLock.unlock()
     }
 
@@ -1089,6 +1097,7 @@ final class FFmpegBackend {
         audioEngine.attach(timePitch)
         audioEngine.connect(playerNode, to: timePitch, format: audioFormat)
         audioEngine.connect(timePitch, to: audioEngine.mainMixerNode, format: audioFormat)
+        audioEngine.mainMixerNode.outputVolume = Float(volume)
         cond.lock()
         timePitch.rate = Float(rate)
         let shouldPlay = playing

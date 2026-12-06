@@ -23,6 +23,16 @@ struct PlayerView: View {
     @State private var pinchBaseScale: Double = 1
     @State private var dragBaseYaw: Float = 0
     @State private var dragBasePitch: Float = 0
+    // 音量/亮度：左边缘上下滑调亮度、右边缘调音量，面板滑杆共用同一状态
+    @State private var brightness: Double = 0.5
+    @State private var originalBrightness: CGFloat?
+    @State private var hudKind: HUDKind?
+    @State private var hudHideToken = 0
+    @State private var dragZone: DragZone?
+    @State private var dragStartValue: Double = 0
+
+    private enum HUDKind { case volume, brightness }
+    private enum DragZone { case brightness, volume, view }
 
     private let rates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     private let hideTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -53,6 +63,7 @@ struct PlayerView: View {
             if showPanel {
                 adjustmentPanel
             }
+            hudOverlay
             if let toast {
                 VStack {
                     Text(toast)
@@ -114,6 +125,11 @@ struct PlayerView: View {
     // MARK: - 生命周期
 
     private func onAppear() {
+        // 记录原系统亮度，退出播放页时恢复（所有退出路径都走 onDisappear）
+        if originalBrightness == nil {
+            originalBrightness = UIScreen.main.brightness
+            brightness = Double(UIScreen.main.brightness)
+        }
         OrientationLock.set(.landscape)
         renderState.ipd = store.ipd
         renderState.distortion = store.distortionOn
@@ -124,6 +140,10 @@ struct PlayerView: View {
     }
 
     private func onDisappear() {
+        if let originalBrightness {
+            UIScreen.main.brightness = originalBrightness
+            self.originalBrightness = nil
+        }
         engine.teardown()
         motion.stop()
         store.ipd = renderState.ipd
@@ -193,13 +213,42 @@ struct PlayerView: View {
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
                         touch()
-                        renderState.dragYaw = dragBaseYaw + Float(value.translation.width) * 0.005
-                        renderState.dragPitch = dragBasePitch + Float(value.translation.height) * 0.005
-                        renderState.dragPitch = min(max(renderState.dragPitch, -1.4), 1.4)
+                        // 按拖动起始点分工：左边缘 15% 调亮度、右边缘 15% 调音量、
+                        // 中间转视角。与单击/双击/捏合共用原手势层，不新增冲突。
+                        if dragZone == nil {
+                            let width = UIScreen.main.bounds.width
+                            if value.startLocation.x < width * 0.15 {
+                                dragZone = .brightness
+                                dragStartValue = brightness
+                            } else if value.startLocation.x > width * 0.85 {
+                                dragZone = .volume
+                                dragStartValue = engine.volume
+                            } else {
+                                dragZone = .view
+                            }
+                        }
+                        let height = max(UIScreen.main.bounds.height, 1)
+                        let delta = -Double(value.translation.height) / Double(height) * 1.2
+                        switch dragZone {
+                        case .brightness:
+                            setBrightness(dragStartValue + delta)
+                            showHUD(.brightness)
+                        case .volume:
+                            engine.setVolume(dragStartValue + delta)
+                            showHUD(.volume)
+                        default:
+                            renderState.dragYaw = dragBaseYaw + Float(value.translation.width) * 0.005
+                            renderState.dragPitch = dragBasePitch + Float(value.translation.height) * 0.005
+                            renderState.dragPitch = min(max(renderState.dragPitch, -1.4), 1.4)
+                        }
                     }
                     .onEnded { _ in
-                        dragBaseYaw = renderState.dragYaw
-                        dragBasePitch = renderState.dragPitch
+                        if dragZone == .view || dragZone == nil {
+                            dragBaseYaw = renderState.dragYaw
+                            dragBasePitch = renderState.dragPitch
+                        }
+                        dragZone = nil
+                        scheduleHideHUD()
                     }
             )
             .gesture(
@@ -212,6 +261,64 @@ struct PlayerView: View {
                         pinchBaseScale = renderState.scale
                     }
             )
+    }
+
+    // MARK: - 音量 / 亮度 HUD
+
+    private func setBrightness(_ value: Double) {
+        brightness = min(max(value, 0), 1)
+        UIScreen.main.brightness = CGFloat(brightness)
+    }
+
+    private func showHUD(_ kind: HUDKind) {
+        hudKind = kind
+        hudHideToken += 1
+    }
+
+    private func scheduleHideHUD() {
+        let token = hudHideToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            if hudHideToken == token {
+                withAnimation { hudKind = nil }
+            }
+        }
+    }
+
+    /// HUD 眼镜分屏时左右眼各一份（与字幕同做法），单眼居中。
+    private var hudOverlay: some View {
+        Group {
+            if let hudKind {
+                if renderState.glasses {
+                    HStack(spacing: 0) {
+                        hudCard(hudKind).frame(maxWidth: .infinity)
+                        hudCard(hudKind).frame(maxWidth: .infinity)
+                    }
+                } else {
+                    hudCard(hudKind)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func hudCard(_ kind: HUDKind) -> some View {
+        let value = kind == .volume ? engine.volume : brightness
+        let icon = kind == .volume
+            ? (value <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            : "sun.max.fill"
+        return VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.title2)
+            ProgressView(value: value)
+                .frame(width: 110)
+                .tint(.white)
+            Text("\(Int((value * 100).rounded()))%")
+                .font(.caption.monospacedDigit())
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
     }
 
     // MARK: - 字幕
@@ -568,6 +675,14 @@ struct PlayerView: View {
                     sliderRow(title: "上下偏移", value: $renderState.yOffset, range: -0.25...0.25)
                     sliderRow(title: "字幕大小", value: $store.subtitleSize, range: 14...34)
                     sliderRow(title: "字幕位置", value: $store.subtitleBottom, range: 24...180)
+                    sliderRow(title: "音量", value: Binding(
+                        get: { engine.volume },
+                        set: { engine.setVolume($0) }
+                    ), range: 0...1)
+                    sliderRow(title: "亮度", value: Binding(
+                        get: { brightness },
+                        set: { setBrightness($0) }
+                    ), range: 0...1)
 
                     Toggle("眼镜双眼分屏", isOn: $renderState.glasses)
                     Toggle("左右眼交换", isOn: $renderState.swapEyes)

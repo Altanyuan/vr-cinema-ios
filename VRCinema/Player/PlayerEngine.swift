@@ -31,6 +31,8 @@ final class PlayerEngine: ObservableObject {
     @Published var embeddedSubtitleText: String?
     @Published var usingFFmpeg = false
     @Published var toastMessage: String?
+    /// 统一音量 0–1，AVPlayer 与 FFmpeg 后端共用，切换集数/后端不丢。
+    @Published var volume: Double = 1.0
 
     let items: [MediaItem]
     private let store: LibraryStore
@@ -229,6 +231,7 @@ final class PlayerEngine: ObservableObject {
                 self.embeddedCues = cues
             }
         }
+        backend.setVolume(volume)
         isPlaying = autoplay
         backend.start(autoplay: autoplay)
         ffmpegTimer?.invalidate()
@@ -251,6 +254,7 @@ final class PlayerEngine: ObservableObject {
             if let legibleOutput { old.remove(legibleOutput) }
         }
         currentItem = item
+        player.volume = Float(volume)
         item.add(videoOutput)
         let legible = AVPlayerItemLegibleOutput()
         let delegate = LegibleDelegate { [weak self] text in
@@ -442,6 +446,12 @@ final class PlayerEngine: ObservableObject {
 
     func seek(by delta: Double) {
         seek(to: currentTime + delta)
+    }
+
+    func setVolume(_ newVolume: Double) {
+        volume = min(max(newVolume, 0), 1)
+        player.volume = Float(volume)
+        ffmpeg?.setVolume(volume)
     }
 
     func setRate(_ rate: Double) {
