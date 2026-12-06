@@ -43,6 +43,10 @@ final class LibraryStore: ObservableObject {
     @Published var nodConfirmOn: Bool {
         didSet { UserDefaults.standard.set(nodConfirmOn, forKey: "nodConfirmOn") }
     }
+    /// 注视菜单缩放（0.7–1.1），默认 0.88：比旧版菜单小一号。
+    @Published var gazeMenuScale: Double {
+        didSet { UserDefaults.standard.set(gazeMenuScale, forKey: "gazeMenuScale") }
+    }
     /// 盒子服务器地址（host:port），服务器页拉视频列表用。
     @Published var serverAddress: String {
         didSet { UserDefaults.standard.set(serverAddress, forKey: "serverAddress") }
@@ -69,6 +73,7 @@ final class LibraryStore: ObservableObject {
         virtualScreenDistance = defaults.object(forKey: "virtualScreenDistance") as? Double ?? 4.2
         gazeSelectionOn = defaults.object(forKey: "gazeSelectionOn") as? Bool ?? true
         nodConfirmOn = defaults.object(forKey: "nodConfirmOn") as? Bool ?? true
+        gazeMenuScale = defaults.object(forKey: "gazeMenuScale") as? Double ?? 0.88
         serverAddress = defaults.string(forKey: "serverAddress") ?? "192.168.1.12:18081"
         serverDefaultPath = defaults.string(forKey: "serverDefaultPath") ?? "DATA/Downloads"
         load()

@@ -133,6 +133,19 @@ struct PlayerView: View {
         .onChange(of: engine.isPlaying) { _, playing in
             gazeController.isPlaying = playing
         }
+        // 注视菜单与手势/面板滑杆共用同一状态：任一处改动都同步到菜单显示
+        .onChange(of: engine.volume) { _, volume in
+            gazeController.volume = volume
+        }
+        .onChange(of: brightness) { _, value in
+            gazeController.brightness = value
+        }
+        .onChange(of: engine.desiredRate) { _, rate in
+            gazeController.rate = rate
+        }
+        .onChange(of: store.gazeMenuScale) { _, scale in
+            gazeController.menuScale = scale
+        }
         .onReceive(hideTimer) { _ in
             if showControls, !showPanel, engine.isPlaying,
                Date().timeIntervalSince(lastInteraction) > 3 {
@@ -168,6 +181,10 @@ struct PlayerView: View {
         gazeController.glassesMode = renderState.glasses
         gazeController.currentScene = renderState.scene
         gazeController.isPlaying = engine.isPlaying
+        gazeController.volume = engine.volume
+        gazeController.brightness = brightness
+        gazeController.rate = engine.desiredRate
+        gazeController.menuScale = store.gazeMenuScale
         gazeController.onAction = { action in
             handleGazeAction(action)
         }
@@ -777,6 +794,19 @@ struct PlayerView: View {
             showToast("+10 秒")
         case .exit:
             dismiss()
+        case .volumeDown:
+            // 走引擎统一音量状态，AVFoundation 与 FFmpeg 两条路径都生效
+            engine.setVolume(engine.volume - 0.1)
+        case .volumeUp:
+            engine.setVolume(engine.volume + 0.1)
+        case .brightnessDown:
+            setBrightness(brightness - 0.1)
+        case .brightnessUp:
+            setBrightness(brightness + 0.1)
+        case .cycleRate:
+            let current = rates.firstIndex { abs($0 - engine.desiredRate) < 0.001 }
+                ?? rates.firstIndex(of: 1.0) ?? 2
+            engine.setRate(rates[(current + 1) % rates.count])
         case .scene(let scene):
             setScene(scene)
         case .recenter:

@@ -6,16 +6,59 @@ enum GazeAction: Equatable {
     case playPause
     case seekForward
     case exit
+    case volumeDown
+    case volumeUp
+    case brightnessDown
+    case brightnessUp
     case scene(VirtualScene)
+    case cycleRate
     case recenter
     case close
+
+    /// 调节类按钮：盯住可连发步进（触发/冷却都比普通按钮短），
+    /// 点头则步进一次。倍速循环切换同属此类。
+    var isAdjust: Bool {
+        switch self {
+        case .volumeDown, .volumeUp, .brightnessDown, .brightnessUp, .cycleRate:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 struct GazeMenuItem: Identifiable {
     let action: GazeAction
     let title: String
-    let systemImage: String
+    var systemImage: String = ""
+    /// 调节按钮的第二行大字（如 "−" / "+"）；有值时按钮改上下两行排版。
+    var detail: String?
     var id: String { "\(action)" }
+}
+
+/// 注视菜单几何（视图与命中计算共用，保证所见即所注视）。
+/// 100% 为基准尺寸（与旧版三行菜单总面积相当）；默认缩放 88%，
+/// 含新增调节行后总面积仍比旧版小约两成。设置页可调 70%–110%。
+struct GazeMenuLayout {
+    let scale: CGFloat
+
+    var padding: CGFloat { 10 * scale }
+    var spacing: CGFloat { 6 * scale }
+    var titleHeight: CGFloat { 18 * scale }
+    var rowHeights: [CGFloat] { [46, 44, 40, 40].map { $0 * scale } }
+
+    func panelWidth(eyeWidth: CGFloat) -> CGFloat {
+        // 面板收在注视舒适区：默认缩放下边缘按钮约 ±20° 转头可达，
+        // 太宽会把退出/场景按钮推到畸变边缘难以瞄准
+        min(max(eyeWidth * 0.72, 280), 320) * scale
+    }
+
+    var panelHeight: CGFloat {
+        // 与 panel 视图的 VStack 间距一致：标题 + 四行按钮共 4 个间隔
+        padding * 2 + titleHeight
+            + rowHeights.reduce(0, +)
+            + spacing * CGFloat(rowHeights.count)
+    }
 }
 
 /// 注视选择 + 点头确认 + 摇头关闭的状态机。
@@ -33,6 +76,17 @@ final class GazeController: ObservableObject {
     @Published private(set) var menuOffset: CGSize = .zero
     @Published var currentScene: VirtualScene = .black
     @Published var isPlaying = false
+    /// 音量/亮度/倍速显示值，与播放页手势、面板滑杆共用同一状态，
+    /// 由 PlayerView 双向同步进来；菜单里调节走 onAction 回到同一状态。
+    @Published var volume: Double = 1
+    @Published var brightness: Double = 0.5
+    @Published var rate: Double = 1
+    /// 菜单缩放（0.7–1.1，默认 0.88），设置页滑杆持久化。
+    @Published var menuScale: Double = 0.88
+
+    var layout: GazeMenuLayout {
+        GazeMenuLayout(scale: CGFloat(min(max(menuScale, 0.7), 1.1)))
+    }
 
     var onAction: ((GazeAction) -> Void)?
     var gazeEnabled = true
@@ -78,30 +132,21 @@ final class GazeController: ObservableObject {
 
     /// 菜单默认落在准星下方，低头少许即可瞄准。
     private static let baseOffsetY: CGFloat = 30
-    private static let dwellSeconds = 1.0
 
-    // MARK: - 菜单布局（视图与命中计算共用，保证所见即所注视）
-
-    static let panelPadding: CGFloat = 12
-    static let panelSpacing: CGFloat = 8
-    static let titleHeight: CGFloat = 22
-    static let rowHeights: [CGFloat] = [54, 46, 42]
-
-    static func panelWidth(eyeWidth: CGFloat) -> CGFloat {
-        // 面板收窄到注视舒适区：边缘按钮约 ±22° 转头可达，
-        // 太宽会把退出/场景按钮推到畸变边缘难以瞄准
-        min(max(eyeWidth * 0.78, 300), 340)
+    /// 普通按钮盯住 1 秒触发；调节按钮 0.5 秒触发、停留连发
+    /// （冷却 0.15 秒后进度环重新走满，即每约 0.65 秒步进一次），
+    /// 移开视线即停。点头对两类按钮都是立即触发一次。
+    private func dwellSeconds(for action: GazeAction) -> Double {
+        action.isAdjust ? 0.5 : 1.0
     }
 
-    static var panelHeight: CGFloat {
-        // 与 panel 视图的 VStack 间距一致：标题 + 三行按钮共 3 个间隔
-        panelPadding * 2 + titleHeight
-            + rowHeights.reduce(0, +)
-            + panelSpacing * CGFloat(rowHeights.count)
-    }
+    // MARK: - 菜单布局（四行：播放控制 / 音量亮度 / 场景 / 倍速与收尾）
 
     var items: [[GazeMenuItem]] {
-        [
+        let volumePercent = Int((volume * 100).rounded())
+        let brightnessPercent = Int((brightness * 100).rounded())
+        let rateLabel = rate == 1.0 ? "1.0x" : String(format: "%.2gx", rate)
+        return [
             [
                 GazeMenuItem(action: .seekBack, title: "后退", systemImage: "gobackward.10"),
                 GazeMenuItem(action: .playPause,
@@ -110,10 +155,17 @@ final class GazeController: ObservableObject {
                 GazeMenuItem(action: .seekForward, title: "快进", systemImage: "goforward.10"),
                 GazeMenuItem(action: .exit, title: "退出", systemImage: "xmark.circle.fill"),
             ],
+            [
+                GazeMenuItem(action: .volumeDown, title: "音量 \(volumePercent)%", detail: "−"),
+                GazeMenuItem(action: .volumeUp, title: "音量 \(volumePercent)%", detail: "+"),
+                GazeMenuItem(action: .brightnessDown, title: "亮度 \(brightnessPercent)%", detail: "−"),
+                GazeMenuItem(action: .brightnessUp, title: "亮度 \(brightnessPercent)%", detail: "+"),
+            ],
             VirtualScene.allCases.map {
                 GazeMenuItem(action: .scene($0), title: $0.title, systemImage: $0.systemImage)
             },
             [
+                GazeMenuItem(action: .cycleRate, title: "倍速 \(rateLabel)", systemImage: "speedometer"),
                 GazeMenuItem(action: .recenter, title: "回正视角", systemImage: "scope"),
                 GazeMenuItem(action: .close, title: "关闭菜单", systemImage: "eye.slash.fill"),
             ],
@@ -122,18 +174,19 @@ final class GazeController: ObservableObject {
 
     /// 每个按钮在面板坐标系（左上角原点）中的矩形。
     func itemRects(panelWidth: CGFloat) -> [(GazeAction, CGRect)] {
+        let layout = self.layout
         var result: [(GazeAction, CGRect)] = []
-        var y = Self.panelPadding + Self.titleHeight + Self.panelSpacing
+        var y = layout.padding + layout.titleHeight + layout.spacing
         for (rowIndex, row) in items.enumerated() {
-            let height = Self.rowHeights[rowIndex]
-            let available = panelWidth - Self.panelPadding * 2
-                - Self.panelSpacing * CGFloat(row.count - 1)
+            let height = layout.rowHeights[rowIndex]
+            let available = panelWidth - layout.padding * 2
+                - layout.spacing * CGFloat(row.count - 1)
             let width = available / CGFloat(row.count)
             for (column, item) in row.enumerated() {
-                let x = Self.panelPadding + CGFloat(column) * (width + Self.panelSpacing)
+                let x = layout.padding + CGFloat(column) * (width + layout.spacing)
                 result.append((item.action, CGRect(x: x, y: y, width: width, height: height)))
             }
-            y += height + Self.panelSpacing
+            y += height + layout.spacing
         }
         return result
     }
@@ -288,18 +341,19 @@ final class GazeController: ObservableObject {
         }
         if dwellStart == nil { dwellStart = now }
         let elapsed = now.timeIntervalSince(dwellStart ?? now)
-        dwellProgress = min(elapsed / Self.dwellSeconds, 1)
-        if elapsed >= Self.dwellSeconds {
+        let required = dwellSeconds(for: hovered)
+        dwellProgress = min(elapsed / required, 1)
+        if elapsed >= required {
             trigger(hovered, now: now)
         }
     }
 
     private func hoveredActionAtCrosshair() -> GazeAction? {
         guard eyeSize.width > 0, eyeSize.height > 0 else { return nil }
-        let width = Self.panelWidth(eyeWidth: eyeSize.width)
+        let width = layout.panelWidth(eyeWidth: eyeSize.width)
         // 准星在单眼中心，换算到面板坐标系
         let point = CGPoint(x: width / 2 - menuOffset.width,
-                            y: Self.panelHeight / 2 - menuOffset.height)
+                            y: layout.panelHeight / 2 - menuOffset.height)
         for (action, rect) in itemRects(panelWidth: width) {
             if rect.insetBy(dx: -2, dy: -2).contains(point) {
                 return action
@@ -309,9 +363,12 @@ final class GazeController: ObservableObject {
     }
 
     private func trigger(_ action: GazeAction, now: Date) {
+        // 调节按钮短冷却：停留不动即可连发步进；普通按钮 0.9 秒
+        // 冷却防连发（如快进误跳多次）
+        let cooldown = action.isAdjust ? 0.15 : 0.9
         dwellProgress = 0
-        dwellStart = now.addingTimeInterval(0.9)
-        cooldownUntil = now.addingTimeInterval(0.9)
+        dwellStart = now.addingTimeInterval(cooldown)
+        cooldownUntil = now.addingTimeInterval(cooldown)
         lastActivity = now
         onAction?(action)
         if action == .close || action == .exit {
@@ -468,37 +525,39 @@ struct GazeMenuOverlay: View {
     }
 
     private func panel(eyeWidth: CGFloat) -> some View {
-        let width = GazeController.panelWidth(eyeWidth: eyeWidth)
-        return VStack(spacing: GazeController.panelSpacing) {
+        let layout = controller.layout
+        let width = layout.panelWidth(eyeWidth: eyeWidth)
+        return VStack(spacing: layout.spacing) {
             HStack {
                 Text("注视菜单")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 13 * layout.scale, weight: .semibold))
                 Spacer()
-                Text("盯住 1 秒 · 点头确认 · 摇头关闭")
-                    .font(.caption2)
+                Text("盯住触发 · 点头确认 · 摇头关闭")
+                    .font(.system(size: 10 * layout.scale))
                     .foregroundStyle(.white.opacity(0.65))
             }
-            .frame(height: GazeController.titleHeight)
+            .frame(height: layout.titleHeight)
             ForEach(Array(controller.items.enumerated()), id: \.offset) { rowIndex, row in
-                HStack(spacing: GazeController.panelSpacing) {
+                HStack(spacing: layout.spacing) {
                     ForEach(row) { item in
-                        button(item)
+                        button(item, layout: layout)
                     }
                 }
-                .frame(height: GazeController.rowHeights[rowIndex])
+                .frame(height: layout.rowHeights[rowIndex])
             }
         }
-        .padding(GazeController.panelPadding)
-        .frame(width: width, height: GazeController.panelHeight)
-        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18))
+        .padding(layout.padding)
+        .frame(width: width, height: layout.panelHeight)
+        .background(.black.opacity(0.72),
+                    in: RoundedRectangle(cornerRadius: 18 * layout.scale))
         .overlay(
-            RoundedRectangle(cornerRadius: 18)
+            RoundedRectangle(cornerRadius: 18 * layout.scale)
                 .stroke(Color.white.opacity(0.16), lineWidth: 1)
         )
         .foregroundStyle(.white)
     }
 
-    private func button(_ item: GazeMenuItem) -> some View {
+    private func button(_ item: GazeMenuItem, layout: GazeMenuLayout) -> some View {
         let hovered = controller.hoveredAction == item.action
         let selected: Bool = {
             if case .scene(let scene) = item.action {
@@ -506,19 +565,34 @@ struct GazeMenuOverlay: View {
             }
             return false
         }()
-        return VStack(spacing: 4) {
-            Image(systemName: item.systemImage)
-                .font(.title3)
-            Text(item.title)
-                .font(.caption.weight(.medium))
+        return ZStack {
+            if let detail = item.detail {
+                // 调节按钮：上行名称+当前百分比，下行 −/+ 大字
+                VStack(spacing: 1) {
+                    Text(item.title)
+                        .font(.system(size: 10.5 * layout.scale, weight: .medium))
+                        .monospacedDigit()
+                    Text(detail)
+                        .font(.system(size: 17 * layout.scale, weight: .semibold))
+                }
+            } else {
+                HStack(spacing: 4 * layout.scale) {
+                    Image(systemName: item.systemImage)
+                        .font(.system(size: 15 * layout.scale))
+                    Text(item.title)
+                        .font(.system(size: 12 * layout.scale, weight: .medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             hovered ? Color.orange.opacity(0.85) : Color.white.opacity(0.12),
-            in: RoundedRectangle(cornerRadius: 12)
+            in: RoundedRectangle(cornerRadius: 12 * layout.scale)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: 12 * layout.scale)
                 .stroke(selected ? Color.orange : Color.clear, lineWidth: 2)
         )
         .scaleEffect(hovered ? 1.04 : 1)

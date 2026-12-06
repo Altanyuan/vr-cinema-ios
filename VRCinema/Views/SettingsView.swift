@@ -39,7 +39,18 @@ struct SettingsView: View {
                     Toggle("注视选择", isOn: $store.gazeSelectionOn)
                     Toggle("点头确认 / 摇头关闭", isOn: $store.nodConfirmOn)
                         .disabled(!store.gazeSelectionOn)
-                    Text("眼镜模式下单击屏幕或低头停留约 0.7 秒唤出注视菜单，用屏幕中央准星盯住按钮约 1 秒触发（播放/暂停、快进快退、场景切换、退出）；点头立即确认当前按钮，摇头关闭菜单。眼镜模式下快速横滑快进/快退，右边缘上下滑调音量、左边缘调亮度。误触多时可关点头确认，只用注视停留。")
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("注视菜单大小")
+                            Spacer()
+                            Text("\(Int((store.gazeMenuScale * 100).rounded()))%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $store.gazeMenuScale, in: 0.7...1.1, step: 0.01)
+                    }
+                    .disabled(!store.gazeSelectionOn)
+                    Text("眼镜模式下单击屏幕或低头停留约 0.7 秒唤出注视菜单，用屏幕中央准星盯住按钮约 1 秒触发（播放/暂停、快进快退、场景切换、退出）；音量/亮度/倍速按钮盯住约 0.5 秒触发、停留不动可连发步进。点头立即确认当前按钮，摇头关闭菜单。菜单大小默认 88%，下次打开菜单生效。眼镜模式下快速横滑快进/快退，右边缘上下滑调音量、左边缘调亮度。误触多时可关点头确认，只用注视停留。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
