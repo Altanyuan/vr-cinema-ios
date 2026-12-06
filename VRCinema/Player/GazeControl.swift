@@ -465,7 +465,8 @@ final class GazeController: ObservableObject {
 // MARK: - 双眼 overlay
 
 /// 眼镜模式注视层：左右眼各一份菜单与准星（与字幕/HUD 同做法，
-/// 不做畸变预校正）。菜单随头部转动反向偏移，准星固定眼中心。
+/// 不做畸变预校正）。菜单随头部转动反向偏移，准星固定眼中心；
+/// 两者都只在菜单打开时显示，没菜单时不留准星碍事。
 struct GazeMenuOverlay: View {
     @ObservedObject var controller: GazeController
 
@@ -493,21 +494,25 @@ struct GazeMenuOverlay: View {
 
     private func eyeView(eyeWidth: CGFloat, eyeHeight: CGFloat) -> some View {
         ZStack {
+            // 菜单与准星只在菜单打开时显示：没菜单时画面中央不留
+            // 圆圈白点，免得看片时碍事。关闭立即淡出。
             if controller.menuVisible {
                 panel(eyeWidth: eyeWidth)
                     .position(x: eyeWidth / 2 + controller.menuOffset.width,
                               y: eyeHeight / 2 + controller.menuOffset.height)
+                    .transition(.opacity)
+                crosshair
+                    .position(x: eyeWidth / 2, y: eyeHeight / 2)
+                    .transition(.opacity)
             }
-            crosshair
-                .position(x: eyeWidth / 2, y: eyeHeight / 2)
         }
+        .animation(.easeOut(duration: 0.2), value: controller.menuVisible)
     }
 
     private var crosshair: some View {
         ZStack {
             Circle()
-                .stroke(Color.white.opacity(controller.menuVisible ? 0.45 : 0.28),
-                        lineWidth: 2)
+                .stroke(Color.white.opacity(0.45), lineWidth: 2)
                 .frame(width: 34, height: 34)
             if controller.dwellProgress > 0 {
                 Circle()

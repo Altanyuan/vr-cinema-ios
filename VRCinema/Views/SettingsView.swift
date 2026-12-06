@@ -123,7 +123,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("0.6.0（普通影片转3D）").foregroundStyle(.secondary)
+                        Text("0.6.1（注视准星仅菜单打开时显示）").foregroundStyle(.secondary)
                     }
                     Text("隐私：本 App 零收集、零上报、无广告、无统计 SDK。所有数据只存本机；除你主动打开的链接外，不发起网络请求。")
                         .font(.footnote)

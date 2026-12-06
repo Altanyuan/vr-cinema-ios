@@ -4,7 +4,7 @@ iOS VR 视频播放器，自用项目。把 iPhone 放进手机 VR 眼镜盒子�
 
 不上架、不收费、不收集任何数据。未签名 IPA 由 GitHub Actions 云端打包，用 SideStore 自签安装到自己的 iPhone。
 
-## 当前进度：v0.6.0 普通影片转3D + 注视操控 + 虚拟巨幕场景 + M2 全格式 + M4 网页嗅探（真机验收待确认）
+## 当前进度：v0.6.1 注视准星仅菜单打开时显示（v0.6.0 普通影片转3D + 注视操控 + 虚拟巨幕场景 + M2 全格式 + M4 网页嗅探）
 
 - 媒体库：相册视频列表（缩略图 + 时长）、文件 App 导入（全格式视频 + SRT/ASS 字幕可多选一起导入）、HTTP 直链打开与链接收藏、服务器页文件夹浏览盒子硬盘
 - 播放：MP4 / MOV / m4v / HLS 系统硬解优先（含 4K）；MKV / AVI / WMV / FLV / RMVB / RM / TS / WebM 等走 FFmpeg 全格式引擎（H.264/HEVC 在这些容器里走 VideoToolbox 硬解，其余软解），系统解码失败自动切换全格式引擎兜底；播放/暂停、进度拖动、快进快退 10 秒（按钮或双击左右半屏）、倍速六档（0.5–2.0，不变调）、左边缘上下滑调亮度 / 右边缘调音量（面板滑杆同步，退出恢复原亮度）、单曲/列表循环、断点续播、播放历史一键续播；全格式同样进 Metal VR 管线（五模式 / 眼镜分屏 / 陀螺仪可用）
@@ -48,7 +48,7 @@ M3 SMB / WebDAV 暂缓不做（服务器页 HTTP 文件夹浏览已覆盖连盒�
 - 工程由 XcodeGen 生成：仓库只放 `project.yml`，本地或 CI 执行 `xcodegen generate` 后打开 `VRCinema.xcodeproj`。
 - 转3D 深度模型不入仓：CI 运行 `scripts/fetch-depth-model.sh`，按固定 revision 从 Hugging Face 下载 Apple 官方 Core ML 版 Depth Anything V2 Small（Apache-2.0，约 49.8MB）并校验 SHA-256 后打进 App，声明见 `THIRD_PARTY_NOTICES.md`。
 - FFmpeg 不用预编译二进制：CI 运行 `scripts/build-ffmpeg.sh`，从官方 FFmpeg 7.1.1 源码（SHA-256 固定校验）交叉编译 iOS arm64 静态库（LGPL-2.1、仅解码白名单、无 GPL 组件），按脚本哈希缓存。第三方声明见 `THIRD_PARTY_NOTICES.md`。
-- CI：push 到 main 后 GitHub Actions（macos-15）自动编译未签名 IPA，上传 artifact 并发布到 Release `v0.6.0`。
+- CI：push 到 main 后 GitHub Actions（macos-15）自动编译未签名 IPA，上传 artifact 并发布到 Release `v0.6.1`。
 
 ## 许可证
 
