@@ -23,6 +23,18 @@ final class LibraryStore: ObservableObject {
     @Published var subtitleBottom: Double {
         didSet { UserDefaults.standard.set(subtitleBottom, forKey: "subtitleBottom") }
     }
+    /// 虚拟巨幕场景（VirtualScene rawValue，0 纯黑为默认）。
+    @Published var virtualSceneRaw: Int {
+        didSet { UserDefaults.standard.set(virtualSceneRaw, forKey: "virtualSceneRaw") }
+    }
+    /// 虚拟巨幕宽度（米），场景模式下可调。
+    @Published var virtualScreenSize: Double {
+        didSet { UserDefaults.standard.set(virtualScreenSize, forKey: "virtualScreenSize") }
+    }
+    /// 虚拟巨幕距离（米），场景模式下可调。
+    @Published var virtualScreenDistance: Double {
+        didSet { UserDefaults.standard.set(virtualScreenDistance, forKey: "virtualScreenDistance") }
+    }
     /// 盒子服务器地址（host:port），服务器页拉视频列表用。
     @Published var serverAddress: String {
         didSet { UserDefaults.standard.set(serverAddress, forKey: "serverAddress") }
@@ -44,6 +56,9 @@ final class LibraryStore: ObservableObject {
         distortionOn = defaults.object(forKey: "distortionOn") as? Bool ?? true
         subtitleSize = defaults.object(forKey: "subtitleSize") as? Double ?? 20
         subtitleBottom = defaults.object(forKey: "subtitleBottom") as? Double ?? 56
+        virtualSceneRaw = defaults.object(forKey: "virtualSceneRaw") as? Int ?? VirtualScene.black.rawValue
+        virtualScreenSize = defaults.object(forKey: "virtualScreenSize") as? Double ?? 4.8
+        virtualScreenDistance = defaults.object(forKey: "virtualScreenDistance") as? Double ?? 4.2
         serverAddress = defaults.string(forKey: "serverAddress") ?? "192.168.1.12:18081"
         serverDefaultPath = defaults.string(forKey: "serverDefaultPath") ?? "DATA/Downloads"
         load()

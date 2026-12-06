@@ -106,6 +106,12 @@ struct PlayerView: View {
             loadAutoSubtitle()
             decideInitialModeIfNeeded(size: engine.videoSize)
         }
+        .onChange(of: renderState.screenSize) { _, value in
+            store.virtualScreenSize = value
+        }
+        .onChange(of: renderState.screenDistance) { _, value in
+            store.virtualScreenDistance = value
+        }
         .onReceive(hideTimer) { _ in
             if showControls, !showPanel, engine.isPlaying,
                Date().timeIntervalSince(lastInteraction) > 3 {
@@ -133,6 +139,9 @@ struct PlayerView: View {
         OrientationLock.set(.landscape)
         renderState.ipd = store.ipd
         renderState.distortion = store.distortionOn
+        renderState.scene = VirtualScene(rawValue: store.virtualSceneRaw) ?? .black
+        renderState.screenSize = min(max(store.virtualScreenSize, 2.4), 8.0)
+        renderState.screenDistance = min(max(store.virtualScreenDistance, 2.5), 8.0)
         motion.start()
         engine.start()
         loadAutoSubtitle()
@@ -148,6 +157,9 @@ struct PlayerView: View {
         motion.stop()
         store.ipd = renderState.ipd
         store.distortionOn = renderState.distortion
+        store.virtualSceneRaw = renderState.scene.rawValue
+        store.virtualScreenSize = renderState.screenSize
+        store.virtualScreenDistance = renderState.screenDistance
         OrientationLock.set(.portrait)
     }
 
@@ -459,6 +471,24 @@ struct PlayerView: View {
                     .font(.subheadline.weight(.medium))
                     .hitArea44()
             }
+            Menu {
+                ForEach(VirtualScene.allCases) { scene in
+                    Button {
+                        setScene(scene)
+                    } label: {
+                        if renderState.scene == scene {
+                            Label(scene.title, systemImage: "checkmark")
+                        } else {
+                            Label(scene.title, systemImage: scene.systemImage)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: renderState.scene.systemImage)
+                    .font(.title3)
+                    .hitArea44()
+            }
+            .accessibilityLabel("虚拟场景：\(renderState.scene.title)")
             Button {
                 touch()
                 renderState.glasses.toggle()
@@ -648,7 +678,23 @@ struct PlayerView: View {
         renderState.mode = mode
         modeDecided = true
         store.saveMode(item: engine.currentMediaItem, mode: mode)
-        showToast(mode.title)
+        if mode != .normal, renderState.scene != .black {
+            showToast("\(mode.title) · 场景在普通模式生效")
+        } else {
+            showToast(mode.title)
+        }
+    }
+
+    private func setScene(_ scene: VirtualScene) {
+        touch()
+        renderState.scene = scene
+        store.virtualSceneRaw = scene.rawValue
+        // 场景是普通视频的虚拟巨幕：选中非纯黑场景时自动切普通模式，
+        // 切到全景/3D 时保留场景选择，回到普通模式自动恢复。
+        if scene != .black, renderState.mode != .normal {
+            setMode(.normal)
+        }
+        showToast(scene == .black ? "纯黑" : "\(scene.title)场景")
     }
 
     // MARK: - 画面调节面板
@@ -669,6 +715,33 @@ struct PlayerView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("虚拟场景")
+                            .font(.subheadline)
+                        Picker("虚拟场景", selection: Binding(
+                            get: { renderState.scene },
+                            set: { setScene($0) }
+                        )) {
+                            ForEach(VirtualScene.allCases) { scene in
+                                Text(scene.title).tag(scene)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        if renderState.scene != .black {
+                            if renderState.mode != .normal {
+                                Text("场景在普通模式下生效")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                            sceneSliderRow(title: "巨幕大小",
+                                           value: $renderState.screenSize,
+                                           range: 2.4...8.0)
+                            sceneSliderRow(title: "巨幕距离",
+                                           value: $renderState.screenDistance,
+                                           range: 2.5...8.0)
+                        }
+                    }
 
                     sliderRow(title: "瞳距", value: $renderState.ipd, range: -0.12...0.12)
                     sliderRow(title: "缩放", value: $renderState.scale, range: 0.5...3.0)
@@ -720,6 +793,21 @@ struct PlayerView: View {
                            range: ClosedRange<Double>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.subheadline)
+            Slider(value: value, in: range)
+                .onChange(of: value.wrappedValue) { _, _ in touch() }
+        }
+    }
+
+    private func sceneSliderRow(title: String, value: Binding<Double>,
+                                range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.subheadline)
+                Spacer()
+                Text(String(format: "%.1f 米", value.wrappedValue))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
+            }
             Slider(value: value, in: range)
                 .onChange(of: value.wrappedValue) { _, _ in touch() }
         }

@@ -4,12 +4,13 @@ iOS VR 视频播放器，自用项目。把 iPhone 放进手机 VR 眼镜盒子�
 
 不上架、不收费、不收集任何数据。未签名 IPA 由 GitHub Actions 云端打包，用 SideStore 自签安装到自己的 iPhone。
 
-## 当前进度：M2 全格式 + M4 网页嗅探（真机验收待确认）
+## 当前进度：v0.4.0 虚拟巨幕场景 + M2 全格式 + M4 网页嗅探（真机验收待确认）
 
 - 媒体库：相册视频列表（缩略图 + 时长）、文件 App 导入（全格式视频 + SRT/ASS 字幕可多选一起导入）、HTTP 直链打开与链接收藏、服务器页文件夹浏览盒子硬盘
 - 播放：MP4 / MOV / m4v / HLS 系统硬解优先（含 4K）；MKV / AVI / WMV / FLV / RMVB / RM / TS / WebM 等走 FFmpeg 全格式引擎（H.264/HEVC 在这些容器里走 VideoToolbox 硬解，其余软解），系统解码失败自动切换全格式引擎兜底；播放/暂停、进度拖动、快进快退 10 秒（按钮或双击左右半屏）、倍速六档（0.5–2.0，不变调）、左边缘上下滑调亮度 / 右边缘调音量（面板滑杆同步，退出恢复原亮度）、单曲/列表循环、断点续播、播放历史一键续播；全格式同样进 Metal VR 管线（五模式 / 眼镜分屏 / 陀螺仪可用）
 - 音轨：多音轨播放页可切换（显示语言 / 标题 / 编码）
 - VR 显示：普通 / 左右 3D / 上下 3D / 180° 全景 / 360° 全景五种模式，播放中可切换；眼镜双眼分屏开关；陀螺仪转头看全景 + 一键回正；单眼模式手指拖动转视角、捏合缩放；瞳距滑杆 + 校准视图；画面缩放、上下偏移、左右眼交换；畸变校正开关
+- 虚拟巨幕场景：普通模式可选纯黑（默认）/ 影院 / 客厅 / 户外，程序化 shader 场景（无外部素材），视频贴在轻微弧面巨幕上；巨幕宽度 2.4–8.0 米、距离 2.5–8.0 米可调并记住；陀螺仪/拖动环视、转头视差、眼镜双眼相机分离真视差、按视频平均色打银幕环境光；选场景自动切普通模式，切全景/3D 时保留选择、回普通自动恢复
 - 字幕：SRT / ASS 同名自动匹配、手动选择字幕文件、内嵌字幕轨（ASS/SSA/SRT/mov_text/WebVTT）可切换、UTF-8 / UTF-16 / GBK 编码自动识别、字幕大小与位置可调（ASS 样式简化，只保留对白文字与时间；图形字幕 PGS/VobSub 不渲染）
 - 浏览器：内置 WKWebView（地址栏、后退/前进/刷新、加载进度、网址收藏），自动探测页面 video 元素与网络媒体请求（HLS/MP4/MKV 等），候选清单一键用 VR 播放器接管；DRM/加密平台与纯 MSE 不暴露主清单的站点抓不了，不做破解
 - 设置：默认显示模式、瞳距、畸变校正、缓存清理
@@ -44,7 +45,7 @@ M3 SMB / WebDAV 暂缓不做（服务器页 HTTP 文件夹浏览已覆盖连盒�
 - Swift + SwiftUI，iOS 17+，Metal 渲染 VR 画面，AVFoundation 硬解 + FFmpeg 全格式解码，CoreMotion 陀螺仪。
 - 工程由 XcodeGen 生成：仓库只放 `project.yml`，本地或 CI 执行 `xcodegen generate` 后打开 `VRCinema.xcodeproj`。
 - FFmpeg 不用预编译二进制：CI 运行 `scripts/build-ffmpeg.sh`，从官方 FFmpeg 7.1.1 源码（SHA-256 固定校验）交叉编译 iOS arm64 静态库（LGPL-2.1、仅解码白名单、无 GPL 组件），按脚本哈希缓存。第三方声明见 `THIRD_PARTY_NOTICES.md`。
-- CI：push 到 main 后 GitHub Actions（macos-15）自动编译未签名 IPA，上传 artifact 并发布到 Release `m4`。
+- CI：push 到 main 后 GitHub Actions（macos-15）自动编译未签名 IPA，上传 artifact 并发布到 Release `v0.4.0`。
 
 ## 许可证
 

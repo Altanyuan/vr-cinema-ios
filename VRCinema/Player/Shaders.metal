@@ -3,18 +3,22 @@ using namespace metal;
 
 // 与 Swift 侧 RenderUniforms 布局一致
 struct Uniforms {
-    float4 headQuat;    // 相对回正姿态的四元数 (x, y, z, w)
-    float2 drag;        // 手指拖动 yaw / pitch（弧度）
-    float ipd;          // 瞳距偏移
-    float scale;        // 画面缩放
-    float yOffset;      // 上下偏移
-    float videoAspect;  // 视频宽高比
-    float viewAspect;   // 视口宽高比
-    int mode;           // 0 普通 1 左右3D 2 上下3D 3 180全景 4 360全景
-    int eyeMode;        // 0 单眼 1 眼镜双眼分屏
-    int swapEyes;       // 左右眼交换
-    int distortion;     // 桶形畸变预校正开关
-    int landscapeFlip;  // 0 手机顶部朝左 1 手机顶部朝右
+    float4 headQuat;      // 相对回正姿态的四元数 (x, y, z, w)
+    float4 ambientColor;  // 视频平均色 rgb + 环境光强度 w
+    float2 drag;          // 手指拖动 yaw / pitch（弧度）
+    float ipd;            // 瞳距偏移
+    float scale;          // 画面缩放
+    float yOffset;        // 上下偏移
+    float videoAspect;    // 视频宽高比
+    float viewAspect;     // 视口宽高比
+    float screenSize;     // 虚拟巨幕宽度（米）
+    float screenDistance; // 虚拟巨幕距离（米）
+    int mode;             // 0 普通 1 左右3D 2 上下3D 3 180全景 4 360全景
+    int eyeMode;          // 0 单眼 1 眼镜双眼分屏
+    int swapEyes;         // 左右眼交换
+    int distortion;       // 桶形畸变预校正开关
+    int landscapeFlip;    // 0 手机顶部朝左 1 手机顶部朝右
+    int scene;            // 0 纯黑 1 影院 2 客厅 3 户外
     int pad;
 };
 
@@ -35,6 +39,674 @@ static float3 quatRotate(float4 q, float3 v) {
     float3 u = q.xyz;
     return v + 2.0 * cross(u, cross(u, v) + q.w * v);
 }
+
+/// 把相机空间视线（x 右、y 上、z 朝向观看者）按手指拖动 + 头部姿态
+/// 转到世界空间。全景与虚拟场景共用，保证回正/转头行为一致。
+static float3 orientRay(float3 ray, constant Uniforms &u) {
+    float cy = cos(u.drag.x), sy = sin(u.drag.x);
+    ray = float3(ray.x * cy + ray.z * sy, ray.y, -ray.x * sy + ray.z * cy);
+    float cp = cos(u.drag.y), sp = sin(u.drag.y);
+    ray = float3(ray.x, ray.y * cp - ray.z * sp, ray.y * sp + ray.z * cp);
+
+    float3 dev;
+    if (u.landscapeFlip == 0) {
+        dev = float3(ray.y, -ray.x, ray.z);
+    } else {
+        dev = float3(-ray.y, ray.x, ray.z);
+    }
+    float3 ref = quatRotate(u.headQuat, dev);
+    if (u.landscapeFlip == 0) {
+        return normalize(float3(-ref.y, ref.x, ref.z));
+    }
+    return normalize(float3(ref.y, -ref.x, ref.z));
+}
+
+// MARK: - 程序化场景工具
+
+static float hash21(float2 p) {
+    p = fract(p * float2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+static float noise2(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 v = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    return mix(mix(a, b, v.x), mix(c, d, v.x), v.y);
+}
+
+static float fbm2(float2 p) {
+    float value = 0.0;
+    float amplitude = 0.55;
+    for (int i = 0; i < 3; i++) {
+        value += amplitude * noise2(p);
+        p = p * 2.03 + float2(17.3, 9.1);
+        amplitude *= 0.5;
+    }
+    return value;
+}
+
+static float sdRoundBox(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+static float rectMask(float2 p, float2 center, float2 halfSize, float feather) {
+    float d = sdRoundBox(p - center, halfSize, 0.025);
+    return 1.0 - smoothstep(-feather, feather, d);
+}
+
+static float discGlow(float2 p, float2 center, float radius) {
+    float2 d = p - center;
+    return exp(-dot(d, d) / max(radius * radius, 0.0001));
+}
+
+struct ScreenMetrics {
+    float2 halfSize;
+    float centerY;
+    float dist;
+    float radius;
+};
+
+static ScreenMetrics makeScreenMetrics(constant Uniforms &u) {
+    float size = clamp(u.screenSize, 2.4, 8.0);
+    float dist = clamp(u.screenDistance, 2.5, 8.0);
+    float aspect = clamp(u.videoAspect, 0.2, 4.0);
+    float width = size;
+    float height = width / aspect;
+    float maxHeight = size * 0.74;
+    if (height > maxHeight) {
+        height = maxHeight;
+        width = height * aspect;
+    }
+    ScreenMetrics metrics;
+    metrics.halfSize = float2(width, height) * 0.5;
+    metrics.centerY = 0.18 + u.yOffset * 1.4;
+    metrics.dist = dist;
+    metrics.radius = max(width * 1.65, dist * 1.35);
+    return metrics;
+}
+
+struct ScreenHit {
+    bool hit;
+    bool glowHit;
+    float t;
+    float2 q;          // 屏幕归一化坐标，[-1,1] 为视频区
+    float bezelDist;   // 到视频边缘的距离（米），内负外正
+};
+
+/// 轻微弧面巨幕：竖直圆柱面求交，屏幕中心在 z=-dist，边缘向观看者弯。
+static ScreenHit intersectScreen(float3 origin, float3 dir, ScreenMetrics metrics) {
+    ScreenHit result;
+    result.hit = false;
+    result.glowHit = false;
+    result.t = 1e6;
+    result.q = float2(0.0);
+    result.bezelDist = 1e6;
+
+    float centerZ = -metrics.dist + metrics.radius;
+    float ox = origin.x;
+    float oz = origin.z - centerZ;
+    float a = dir.x * dir.x + dir.z * dir.z;
+    if (a < 1e-6) return result;
+    float b = 2.0 * (ox * dir.x + oz * dir.z);
+    float c = ox * ox + oz * oz - metrics.radius * metrics.radius;
+    float disc = b * b - 4.0 * a * c;
+    if (disc < 0.0) return result;
+    float t = (-b - sqrt(disc)) / (2.0 * a);
+    if (t <= 0.0) return result;
+
+    float3 point = origin + dir * t;
+    float edgeAngle = asin(clamp(metrics.halfSize.x / metrics.radius, -1.0, 1.0));
+    float qx = asin(clamp(point.x / metrics.radius, -1.0, 1.0)) / max(edgeAngle, 0.001);
+    float qy = (point.y - metrics.centerY) / max(metrics.halfSize.y, 0.001);
+    result.t = t;
+    result.q = float2(qx, qy);
+    result.bezelDist = sdRoundBox(result.q * metrics.halfSize, metrics.halfSize, 0.035);
+    float outerDist = sdRoundBox(result.q * metrics.halfSize,
+                                 metrics.halfSize + float2(0.055), 0.07);
+    result.hit = outerDist < 0.0;
+    result.glowHit = abs(qx) < 1.55 && abs(qy) < 1.75 && result.bezelDist < 0.9;
+    return result;
+}
+
+struct EnvHit {
+    float3 color;
+    float t;
+    float3 overlayColor;
+    float overlayAlpha;
+    float overlayT;
+};
+
+static EnvHit makeEnvHit(float3 color, float t) {
+    EnvHit result;
+    result.color = color;
+    result.t = t;
+    result.overlayColor = float3(0.0);
+    result.overlayAlpha = 0.0;
+    result.overlayT = 1e6;
+    return result;
+}
+
+struct RoomHit {
+    float t;
+    float3 pos;
+    int surface; // 0 地面 1 天花 2 左墙 3 右墙 4 后墙 5 前墙
+};
+
+static RoomHit intersectRoom(float3 origin, float3 dir, float3 minBound, float3 maxBound) {
+    RoomHit result;
+    result.t = 1e6;
+    result.pos = origin;
+    result.surface = -1;
+
+    if (dir.y < -1e-5) {
+        float t = (minBound.y - origin.y) / dir.y;
+        if (t > 0.0 && t < result.t) { result.t = t; result.surface = 0; }
+    }
+    if (dir.y > 1e-5) {
+        float t = (maxBound.y - origin.y) / dir.y;
+        if (t > 0.0 && t < result.t) { result.t = t; result.surface = 1; }
+    }
+    if (dir.x < -1e-5) {
+        float t = (minBound.x - origin.x) / dir.x;
+        if (t > 0.0 && t < result.t) { result.t = t; result.surface = 2; }
+    }
+    if (dir.x > 1e-5) {
+        float t = (maxBound.x - origin.x) / dir.x;
+        if (t > 0.0 && t < result.t) { result.t = t; result.surface = 3; }
+    }
+    if (dir.z < -1e-5) {
+        float t = (minBound.z - origin.z) / dir.z;
+        if (t > 0.0 && t < result.t) { result.t = t; result.surface = 4; }
+    }
+    if (dir.z > 1e-5) {
+        float t = (maxBound.z - origin.z) / dir.z;
+        if (t > 0.0 && t < result.t) { result.t = t; result.surface = 5; }
+    }
+    result.pos = origin + dir * result.t;
+    return result;
+}
+
+static float screenGlowFactor(float3 pos, ScreenMetrics metrics) {
+    float2 normalized = (pos.xy - float2(0.0, metrics.centerY))
+        / max(metrics.halfSize * 1.65, float2(0.001));
+    return exp(-dot(normalized, normalized));
+}
+
+// MARK: - 影院
+
+static EnvHit cinemaEnvironment(float3 origin, float3 dir,
+                                constant Uniforms &u, ScreenMetrics metrics) {
+    float3 minBound = float3(-8.6, -1.7, -metrics.dist - 1.35);
+    float3 maxBound = float3(8.6, 4.7, 4.2);
+    RoomHit room = intersectRoom(origin, dir, minBound, maxBound);
+    float3 pos = room.pos;
+    float3 ambient = u.ambientColor.rgb * u.ambientColor.w;
+    float3 color = float3(0.035, 0.028, 0.04);
+
+    if (room.surface == 0) {
+        // 地毯、过道与台阶灯、银幕光在地面上的反射
+        float grain = noise2(pos.xz * 3.2);
+        color = mix(float3(0.045, 0.032, 0.045), float3(0.085, 0.05, 0.065), grain);
+        float aisle = 1.0 - smoothstep(0.24, 0.36, abs(abs(pos.x) - 2.65));
+        color = mix(color, float3(0.11, 0.07, 0.075), aisle * 0.55);
+        float stepLocal = abs(fract((pos.z + 0.45) / 0.9) - 0.5) * 0.9;
+        float stepDist = length(float2(abs(pos.x) - 2.34, stepLocal));
+        color += float3(1.0, 0.55, 0.2) * exp(-stepDist * stepDist / 0.004) * 0.55;
+        color += ambient * exp(-abs(pos.x) * 0.32)
+            * exp(-abs(pos.z + metrics.dist) * 0.30) * 0.30;
+    } else if (room.surface == 1) {
+        color = float3(0.035, 0.032, 0.045);
+        float seam = min(abs(fract(pos.x / 1.7) - 0.5) * 1.7,
+                         abs(fract(pos.z / 1.7) - 0.5) * 1.7);
+        color *= 0.72 + 0.28 * smoothstep(0.0, 0.045, seam);
+        float coveDist = abs(pos.x) - 7.55;
+        color += float3(1.0, 0.62, 0.3) * exp(-coveDist * coveDist / 0.10) * 0.16;
+    } else if (room.surface == 4) {
+        color = float3(0.075, 0.045, 0.06);
+        float seam = abs(fract(pos.x / 1.2) - 0.5) * 1.2;
+        color *= 0.78 + 0.22 * smoothstep(0.0, 0.035, seam);
+
+        float2 frameHalf = metrics.halfSize + float2(1.62, 0.78);
+        float frameDist = abs(sdRoundBox(pos.xy - float2(0.0, metrics.centerY),
+                                         frameHalf, 0.08));
+        color += float3(0.55, 0.36, 0.16) * exp(-frameDist * 16.0) * 0.35;
+
+        // 两侧幕布与上方幔帘：竖向褶皱明暗
+        float top = metrics.centerY + metrics.halfSize.y;
+        float sideMask = smoothstep(metrics.halfSize.x + 0.12, metrics.halfSize.x + 0.30, abs(pos.x))
+            * (1.0 - smoothstep(metrics.halfSize.x + 1.38, metrics.halfSize.x + 1.58, abs(pos.x)))
+            * smoothstep(-1.72, -1.45, pos.y)
+            * (1.0 - smoothstep(top + 0.58, top + 0.78, pos.y));
+        float valanceBottom = top + 0.14 + 0.07 * sin(pos.x * 4.5);
+        float valanceMask = (1.0 - smoothstep(metrics.halfSize.x + 1.38,
+                                              metrics.halfSize.x + 1.58, abs(pos.x)))
+            * smoothstep(valanceBottom - 0.04, valanceBottom + 0.05, pos.y)
+            * (1.0 - smoothstep(top + 0.62, top + 0.80, pos.y));
+        float fold = 0.38 + 0.62 * pow(0.5 + 0.5 * sin(pos.x * 23.0 + sin(pos.y * 1.8) * 0.8), 1.5);
+        float3 curtain = mix(float3(0.10, 0.018, 0.03), float3(0.34, 0.055, 0.075), fold);
+        color = mix(color, curtain, clamp(max(sideMask, valanceMask), 0.0, 1.0));
+        color += ambient * screenGlowFactor(pos, metrics) * 0.34;
+    } else if (room.surface == 2 || room.surface == 3) {
+        color = float3(0.065, 0.042, 0.055);
+        float seam = abs(fract(pos.z / 1.1) - 0.5) * 1.1;
+        color *= 0.74 + 0.26 * smoothstep(0.0, 0.04, seam);
+        color *= 0.82 + 0.18 * smoothstep(0.0, 0.05, abs(pos.y - 0.9));
+        // 壁灯
+        float sconceLocal = fract((pos.z + 0.6) / 2.2) * 2.2 - 1.1;
+        float sconceDist = length(float2(sconceLocal, pos.y - 2.0));
+        color += float3(1.0, 0.58, 0.26) * exp(-sconceDist * sconceDist / 0.20) * 0.30;
+        float fixture = rectMask(float2(pos.z, pos.y),
+                                 float2(pos.z - sconceLocal, 2.0),
+                                 float2(0.07, 0.24), 0.02);
+        color = mix(color, float3(0.95, 0.62, 0.32), fixture * 0.75);
+        // 出口指示牌
+        float exitMask = rectMask(float2(pos.z, pos.y),
+                                  float2(-metrics.dist + 0.85, 2.42),
+                                  float2(0.30, 0.13), 0.025);
+        color = mix(color, float3(0.05, 0.55, 0.28), exitMask * 0.8);
+        color += ambient * screenGlowFactor(pos, metrics) * 0.10;
+    } else {
+        // 身后墙：放映窗与门
+        color = float3(0.055, 0.04, 0.055);
+        float booth = rectMask(pos.xy, float2(0.0, 2.25), float2(0.85, 0.34), 0.03);
+        color = mix(color, float3(0.22, 0.34, 0.48), booth * 0.8);
+        color += float3(0.35, 0.55, 0.8) * discGlow(pos.xy, float2(0.0, 2.25), 0.55) * 0.18;
+        float door = max(rectMask(pos.xy, float2(-3.2, -0.35), float2(0.55, 1.35), 0.03),
+                         rectMask(pos.xy, float2(3.2, -0.35), float2(0.55, 1.35), 0.03));
+        color = mix(color, float3(0.09, 0.055, 0.06), door);
+    }
+
+    EnvHit result = makeEnvHit(color, room.t);
+
+    // 前排座椅剪影（三层，近到远；屏幕太近时自动少一层）
+    if (dir.z < -1e-5) {
+        for (int row = 0; row < 3; row++) {
+            float seatZ = -1.25 - float(row) * 0.8;
+            if (seatZ < -metrics.dist + 0.55) continue;
+            float t = (seatZ - origin.z) / dir.z;
+            if (t <= 0.0 || t >= result.overlayT) continue;
+            float3 seatPos = origin + dir * t;
+            float top = -0.90 + float(row) * 0.055;
+            float bottom = -1.72;
+            float pitch = 0.74;
+            float localX = (fract((seatPos.x + 0.37) / pitch) - 0.5) * pitch;
+            float d = sdRoundBox(float2(localX, seatPos.y - (top + bottom) * 0.5),
+                                 float2(0.305, (top - bottom) * 0.5), 0.13);
+            d = max(d, 0.20 - abs(seatPos.x)); // 中央小过道
+            if (d < 0.0) {
+                float shade = 0.75 + 0.25 * smoothstep(-0.30, 0.30, localX);
+                float3 seatColor = float3(0.045, 0.035, 0.055) * shade
+                    + float3(float(row) * 0.006);
+                if (seatPos.y > top - 0.055) {
+                    seatColor += float3(0.30, 0.16, 0.08) * 0.35 + ambient * 0.16;
+                }
+                result.overlayColor = seatColor;
+                result.overlayAlpha = 1.0;
+                result.overlayT = t;
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+// MARK: - 客厅
+
+static EnvHit livingEnvironment(float3 origin, float3 dir,
+                                constant Uniforms &u, ScreenMetrics metrics) {
+    float3 minBound = float3(-5.6, -1.55, -metrics.dist - 0.5);
+    float3 maxBound = float3(5.6, 3.15, 4.2);
+    RoomHit room = intersectRoom(origin, dir, minBound, maxBound);
+    float3 pos = room.pos;
+    float3 ambient = u.ambientColor.rgb * u.ambientColor.w;
+    float3 color = float3(0.09, 0.075, 0.065);
+
+    if (room.surface == 0) {
+        // 木地板、地毯与银幕反光
+        float plank = floor(pos.x / 0.30);
+        float seam = fract(pos.x / 0.30);
+        float grain = noise2(float2(pos.x * 7.0, pos.z * 1.1));
+        color = mix(float3(0.16, 0.10, 0.065), float3(0.25, 0.16, 0.10),
+                    0.35 + 0.4 * grain + hash21(float2(plank, 3.0)) * 0.18);
+        color *= 0.62 + 0.38 * smoothstep(0.0, 0.045, min(seam, 1.0 - seam));
+        float rugDist = sdRoundBox(pos.xz - float2(0.0, -2.45), float2(2.75, 1.25), 0.08);
+        float rug = 1.0 - smoothstep(-0.03, 0.03, rugDist);
+        float3 rugColor = mix(float3(0.10, 0.13, 0.19), float3(0.28, 0.14, 0.12),
+                              0.5 + 0.5 * sin((pos.x + pos.z) * 4.0));
+        float rugBorder = exp(-abs(rugDist + 0.16) * 18.0);
+        rugColor += float3(0.45, 0.32, 0.18) * rugBorder * 0.5;
+        color = mix(color, rugColor, rug * 0.92);
+        color += ambient * exp(-abs(pos.x) * 0.38)
+            * exp(-abs(pos.z + metrics.dist) * 0.34) * 0.24;
+    } else if (room.surface == 1) {
+        color = float3(0.13, 0.115, 0.10);
+        float localX = abs(pos.x) - 2.1;
+        float localZ = fract((pos.z + 0.5) / 1.8) * 1.8 - 0.9;
+        float lightDist = length(float2(localX, localZ));
+        color += float3(1.0, 0.72, 0.42) * exp(-lightDist * lightDist / 0.16) * 0.20;
+    } else if (room.surface == 4) {
+        color = float3(0.16, 0.13, 0.11);
+        // 电视墙木格栅
+        float panel = rectMask(pos.xy,
+                               float2(0.0, (metrics.centerY - 0.25)),
+                               float2(metrics.halfSize.x + 0.75,
+                                      metrics.halfSize.y + 0.72), 0.035);
+        float slat = fract(pos.x * 6.5);
+        float slatShade = 0.62 + 0.38 * smoothstep(0.0, 0.14, slat)
+            * smoothstep(1.0, 0.86, slat);
+        float3 panelColor = float3(0.23, 0.15, 0.10) * slatShade;
+        color = mix(color, panelColor, panel);
+        // 电视柜与回音壁
+        float console = rectMask(pos.xy, float2(0.0, -1.22),
+                                 float2(metrics.halfSize.x + 0.5, 0.28), 0.025);
+        float consoleGrain = noise2(float2(pos.x * 1.4, pos.y * 22.0));
+        color = mix(color, mix(float3(0.13, 0.085, 0.055),
+                               float3(0.22, 0.14, 0.09), consoleGrain), console);
+        float consoleSeam = abs(fract(pos.x / 1.1) - 0.5) * 1.1;
+        color *= 1.0 - console * (1.0 - smoothstep(0.0, 0.025, consoleSeam)) * 0.35;
+        float soundbar = rectMask(pos.xy,
+                                  float2(0.0, metrics.centerY - metrics.halfSize.y - 0.20),
+                                  float2(min(metrics.halfSize.x * 0.62, 1.5), 0.055), 0.02);
+        color = mix(color, float3(0.025, 0.025, 0.03), soundbar);
+
+        // 落地灯（右）与绿植（左）
+        float lampX = min(metrics.halfSize.x + 1.00, 4.8);
+        color += float3(1.0, 0.62, 0.30) * discGlow(pos.xy, float2(lampX, 0.72), 0.85) * 0.34;
+        float shade = rectMask(pos.xy, float2(lampX, 0.72), float2(0.28, 0.34), 0.04);
+        color = mix(color, float3(0.92, 0.66, 0.38), shade * 0.9);
+        if (abs(pos.x - lampX) < 0.025 && pos.y > -1.48 && pos.y < 0.42) {
+            color = float3(0.05, 0.04, 0.035);
+        }
+        float plantX = -min(metrics.halfSize.x + 0.95, 4.8);
+        float pot = rectMask(pos.xy, float2(plantX, -1.28), float2(0.32, 0.25), 0.04);
+        color = mix(color, float3(0.16, 0.10, 0.075), pot);
+        for (int i = 0; i < 7; i++) {
+            float fi = float(i);
+            float2 leafCenter = float2(plantX + sin(fi * 2.4) * 0.36,
+                                       -0.58 + cos(fi * 1.7) * 0.44);
+            float leafDist = length((pos.xy - leafCenter) / float2(0.36, 0.19));
+            if (leafDist < 1.0) {
+                color = mix(color, float3(0.035, 0.11, 0.055),
+                            (1.0 - leafDist) * 0.9);
+            }
+        }
+        color += ambient * screenGlowFactor(pos, metrics) * 0.26;
+    } else if (room.surface == 2) {
+        // 左墙：夜窗、月亮与窗帘
+        color = float3(0.14, 0.115, 0.10);
+        float2 wall = float2(pos.z, pos.y);
+        float windowMask = rectMask(wall, float2(-2.35, 1.0), float2(1.05, 1.12), 0.03);
+        float3 night = mix(float3(0.035, 0.07, 0.14), float3(0.10, 0.16, 0.28),
+                           clamp((pos.y + 0.1) / 2.2, 0.0, 1.0));
+        float moon = discGlow(wall, float2(-2.78, 1.58), 0.16);
+        night += float3(0.85, 0.88, 0.95) * smoothstep(0.35, 0.95, moon);
+        night += float3(0.7, 0.78, 0.95) * moon * 0.18;
+        float starCell = hash21(floor(wall * 18.0));
+        if (starCell > 0.965) night += float3(0.35);
+        color = mix(color, night, windowMask);
+        float mullion = windowMask * max(1.0 - smoothstep(0.025, 0.05, abs(pos.z + 2.35)),
+                                         1.0 - smoothstep(0.025, 0.05, abs(pos.y - 1.0)));
+        color = mix(color, float3(0.05, 0.04, 0.035), mullion);
+        float curtain = windowMask * (smoothstep(0.72, 0.95, abs(pos.z + 2.35)));
+        float fold = 0.55 + 0.45 * sin(pos.z * 30.0);
+        color = mix(color, float3(0.20, 0.13, 0.10) * fold, curtain);
+        color += ambient * screenGlowFactor(pos, metrics) * 0.08;
+    } else if (room.surface == 3) {
+        // 右墙：装饰画
+        color = float3(0.145, 0.12, 0.105);
+        float2 wall = float2(pos.z, pos.y);
+        for (int i = 0; i < 2; i++) {
+            float centerZ = i == 0 ? -2.9 : -1.35;
+            float frame = rectMask(wall, float2(centerZ, 1.05), float2(0.55, 0.72), 0.025);
+            float art = fbm2(wall * 2.4 + float(i) * 7.0);
+            float3 artColor = mix(float3(0.10, 0.16, 0.22), float3(0.48, 0.28, 0.16), art);
+            color = mix(color, artColor, frame * 0.9);
+            float frameEdge = exp(-abs(sdRoundBox(wall - float2(centerZ, 1.05),
+                                                  float2(0.55, 0.72), 0.03)) * 22.0);
+            color += float3(0.35, 0.24, 0.14) * frameEdge * 0.45;
+        }
+        color += ambient * screenGlowFactor(pos, metrics) * 0.08;
+    } else {
+        color = float3(0.125, 0.105, 0.095);
+        float door = rectMask(pos.xy, float2(-2.6, -0.25), float2(0.52, 1.30), 0.03);
+        color = mix(color, float3(0.09, 0.065, 0.05), door);
+        float picture = rectMask(pos.xy, float2(1.8, 1.05), float2(0.85, 0.60), 0.03);
+        color = mix(color, mix(float3(0.12, 0.18, 0.24), float3(0.42, 0.26, 0.16),
+                               fbm2(pos.xy * 2.0)), picture * 0.9);
+    }
+
+    EnvHit result = makeEnvHit(color, room.t);
+
+    // 茶几（远）与沙发背（近）前景剪影
+    if (dir.z < -1e-5) {
+        if (metrics.dist > 3.0) {
+            float tableZ = -2.18;
+            float t = (tableZ - origin.z) / dir.z;
+            if (t > 0.0) {
+                float3 tablePos = origin + dir * t;
+                float halfWidth = mix(0.82, 1.08,
+                                      smoothstep(-1.52, -1.06, tablePos.y));
+                bool onTable = abs(tablePos.x) < halfWidth
+                    && tablePos.y > -1.52 && tablePos.y < -1.06;
+                bool onBooks = tablePos.x > -0.68 && tablePos.x < -0.24
+                    && tablePos.y > -1.06 && tablePos.y < -0.97;
+                if (onTable || onBooks) {
+                    result.overlayColor = onBooks
+                        ? float3(0.20, 0.12, 0.10)
+                        : float3(0.075, 0.052, 0.04);
+                    result.overlayAlpha = 1.0;
+                    result.overlayT = t;
+                }
+            }
+        }
+        float sofaZ = -1.42;
+        float sofaT = (sofaZ - origin.z) / dir.z;
+        if (sofaT > 0.0 && sofaT < result.overlayT) {
+            float3 sofaPos = origin + dir * sofaT;
+            float top = abs(sofaPos.x) > 1.82
+                ? -0.68
+                : -0.92 + 0.035 * cos(sofaPos.x * 2.2);
+            if (abs(sofaPos.x) < 2.28 && sofaPos.y < top && sofaPos.y > -1.56) {
+                float seam = abs(fract((sofaPos.x + 1.125) / 0.75) - 0.5) * 0.75;
+                float3 sofaColor = float3(0.075, 0.065, 0.075)
+                    * (0.72 + 0.28 * smoothstep(0.0, 0.035, seam));
+                if (sofaPos.y > top - 0.045) {
+                    sofaColor += float3(0.22, 0.14, 0.08) * 0.4 + ambient * 0.14;
+                }
+                result.overlayColor = sofaColor;
+                result.overlayAlpha = 1.0;
+                result.overlayT = sofaT;
+            }
+        }
+    }
+    return result;
+}
+
+// MARK: - 户外
+
+static float sphereHit(float3 origin, float3 dir, float3 center, float3 radius) {
+    float3 oc = (origin - center) / radius;
+    float3 d = dir / radius;
+    float a = dot(d, d);
+    float b = 2.0 * dot(oc, d);
+    float c = dot(oc, oc) - 1.0;
+    float disc = b * b - 4.0 * a * c;
+    if (disc < 0.0 || a < 1e-6) return 1e6;
+    float t = (-b - sqrt(disc)) / (2.0 * a);
+    return t > 0.0 ? t : 1e6;
+}
+
+static EnvHit outdoorEnvironment(float3 origin, float3 dir,
+                                 constant Uniforms &u, ScreenMetrics metrics) {
+    float3 ambient = u.ambientColor.rgb * u.ambientColor.w;
+    float azimuth = atan2(dir.x, -dir.z);
+    float elevation = dir.y;
+
+    // 黄昏夜空、落日余晖、星与月
+    float skyMix = clamp(elevation * 1.55 + 0.12, 0.0, 1.0);
+    float3 color = mix(float3(0.24, 0.13, 0.16), float3(0.018, 0.045, 0.11), skyMix);
+    float sunset = pow(max(dot(dir, normalize(float3(-0.38, 0.05, -1.0))), 0.0), 7.0);
+    color += float3(0.85, 0.34, 0.13) * sunset * 0.38;
+    float2 starGrid = float2(azimuth * 22.0, asin(clamp(elevation, -1.0, 1.0)) * 22.0);
+    float2 starCell = floor(starGrid);
+    float starHash = hash21(starCell);
+    float starDist = length(fract(starGrid) - float2(hash21(starCell + 4.7),
+                                                     hash21(starCell + 9.3)));
+    float star = smoothstep(0.10, 0.015, starDist)
+        * step(0.90, starHash)
+        * smoothstep(0.06, 0.28, elevation);
+    color += float3(0.75, 0.82, 1.0) * star * 0.65;
+    float moonDot = dot(dir, normalize(float3(-0.58, 0.62, -1.0)));
+    color += float3(0.88, 0.90, 0.96) * smoothstep(0.99925, 0.99965, moonDot) * 0.9;
+    color += float3(0.45, 0.55, 0.80) * pow(max(moonDot, 0.0), 180.0) * 0.22;
+    float cloud = fbm2(float2(azimuth * 2.3, elevation * 7.0 + 2.0));
+    color = mix(color, float3(0.10, 0.08, 0.16),
+                smoothstep(0.52, 0.78, cloud) * smoothstep(0.02, 0.18, elevation) * 0.42);
+
+    // 远山与树线（方向剪影）
+    float ridgeFar = 0.055 + 0.050 * fbm2(float2(azimuth * 1.7, 3.7));
+    float ridgeNear = 0.022 + 0.038 * fbm2(float2(azimuth * 2.6, 8.2));
+    if (elevation < ridgeFar) {
+        color = mix(color, float3(0.055, 0.085, 0.14),
+                    smoothstep(ridgeFar, ridgeFar - 0.018, elevation));
+    }
+    if (elevation < ridgeNear) {
+        color = mix(color, float3(0.028, 0.065, 0.075),
+                    smoothstep(ridgeNear, ridgeNear - 0.014, elevation));
+    }
+    float treeLine = 0.010 + 0.016 * noise2(float2(azimuth * 34.0, 1.0));
+    if (elevation < treeLine) {
+        color = mix(color, float3(0.012, 0.035, 0.028),
+                    smoothstep(treeLine, treeLine - 0.010, elevation));
+    }
+    color += ambient * exp(-abs(azimuth) * 1.4)
+        * exp(-abs(elevation - 0.03) * 5.0) * 0.16;
+
+    float envT = 80.0;
+
+    // 草地、野餐垫与灯笼光
+    if (dir.y < -1e-5) {
+        float groundT = (-1.6 - origin.y) / dir.y;
+        if (groundT > 0.0 && groundT < 80.0) {
+            float3 groundPos = origin + dir * groundT;
+            float grassNoise = fbm2(groundPos.xz * 2.6);
+            float3 ground = mix(float3(0.018, 0.055, 0.030),
+                                float3(0.045, 0.105, 0.045), grassNoise);
+            float blanketDist = sdRoundBox(groundPos.xz - float2(0.0, -2.35),
+                                           float2(2.35, 1.05), 0.08);
+            float blanket = 1.0 - smoothstep(-0.03, 0.03, blanketDist);
+            float3 blanketColor = mix(float3(0.16, 0.10, 0.13),
+                                      float3(0.30, 0.13, 0.12),
+                                      0.5 + 0.5 * sin((groundPos.x + groundPos.z) * 5.0));
+            ground = mix(ground, blanketColor, blanket * 0.9);
+            float lantern = discGlow(groundPos.xz, float2(-2.95, -2.7), 0.85)
+                + discGlow(groundPos.xz, float2(2.95, -2.7), 0.85);
+            ground += float3(1.0, 0.58, 0.22) * lantern * 0.20;
+            ground += ambient * exp(-abs(groundPos.x) * 0.35)
+                * exp(-abs(groundPos.z + metrics.dist) * 0.30) * 0.22;
+            float fog = exp(-groundT * 0.035);
+            color = mix(float3(0.055, 0.075, 0.10), ground, fog);
+            envT = groundT;
+        }
+    }
+
+    // 两侧近景树（树干圆柱 + 树冠椭球，带真实视差）
+    for (int side = 0; side < 2; side++) {
+        float treeX = side == 0 ? -4.6 : 4.6;
+        float canopyT = sphereHit(origin, dir,
+                                  float3(treeX, 3.0, -4.8),
+                                  float3(1.75, 1.30, 1.25));
+        if (canopyT < envT) {
+            float3 canopyPos = origin + dir * canopyT;
+            float leafNoise = fbm2(canopyPos.xy * 2.8 + float(side) * 11.0);
+            color = mix(float3(0.012, 0.040, 0.026),
+                        float3(0.035, 0.095, 0.045), leafNoise);
+            envT = canopyT;
+        }
+        float ox = origin.x - treeX;
+        float oz = origin.z + 4.8;
+        float a = dir.x * dir.x + dir.z * dir.z;
+        if (a > 1e-6) {
+            float b = 2.0 * (ox * dir.x + oz * dir.z);
+            float c = ox * ox + oz * oz - 0.16 * 0.16;
+            float disc = b * b - 4.0 * a * c;
+            if (disc >= 0.0) {
+                float trunkT = (-b - sqrt(disc)) / (2.0 * a);
+                float3 trunkPos = origin + dir * trunkT;
+                if (trunkT > 0.0 && trunkT < envT && trunkPos.y < 2.9) {
+                    color = float3(0.045, 0.030, 0.022)
+                        * (0.75 + 0.25 * noise2(trunkPos.xy * 9.0));
+                    envT = trunkT;
+                }
+            }
+        }
+    }
+
+    // 幕布支架立柱与横杆
+    if (dir.z < -1e-5) {
+        float postZ = -metrics.dist + 0.03;
+        float postT = (postZ - origin.z) / dir.z;
+        if (postT > 0.0 && postT < envT) {
+            float3 postPos = origin + dir * postT;
+            float screenBottom = metrics.centerY - metrics.halfSize.y;
+            bool onPost = abs(abs(postPos.x) - (metrics.halfSize.x - 0.28)) < 0.055
+                && postPos.y > -1.62 && postPos.y < screenBottom + 0.12;
+            bool onBar = abs(postPos.x) < metrics.halfSize.x + 0.15
+                && postPos.y > screenBottom - 0.17 && postPos.y < screenBottom - 0.05;
+            if (onPost || onBar) {
+                color = float3(0.055, 0.038, 0.028);
+                envT = postT;
+            }
+        }
+    }
+
+    EnvHit result = makeEnvHit(color, envT);
+
+    // 串灯：一条悬链线 + 等距灯泡，位于巨幕前方
+    if (dir.z < -1e-5) {
+        float lightZ = -metrics.dist + 0.9;
+        float lightT = (lightZ - origin.z) / dir.z;
+        if (lightT > 0.0) {
+            float3 lightPos = origin + dir * lightT;
+            if (abs(lightPos.x) < 5.2) {
+                float curveY = 1.95 + 0.016 * lightPos.x * lightPos.x;
+                float wireDist = abs(lightPos.y - curveY);
+                float bulbX = round(lightPos.x / 0.62) * 0.62;
+                float bulbY = 1.95 + 0.016 * bulbX * bulbX - 0.09;
+                float bulbDist = length(lightPos.xy - float2(bulbX, bulbY));
+                float glow = exp(-bulbDist * bulbDist / 0.055);
+                float core = smoothstep(0.075, 0.035, bulbDist);
+                float wire = 1.0 - smoothstep(0.008, 0.016, wireDist);
+                float alpha = clamp(max(wire * 0.85, glow * 0.55 + core), 0.0, 1.0);
+                if (alpha > 0.01) {
+                    float3 bulbColor = mix(float3(0.02, 0.018, 0.02),
+                                           float3(1.0, 0.66, 0.30),
+                                           clamp(glow + core, 0.0, 1.0));
+                    result.overlayColor = bulbColor;
+                    result.overlayAlpha = alpha;
+                    result.overlayT = lightT;
+                }
+            }
+        }
+    }
+    return result;
+}
+
+static EnvHit sceneEnvironment(float3 origin, float3 dir,
+                               constant Uniforms &u, ScreenMetrics metrics) {
+    if (u.scene == 1) return cinemaEnvironment(origin, dir, u, metrics);
+    if (u.scene == 2) return livingEnvironment(origin, dir, u, metrics);
+    return outdoorEnvironment(origin, dir, u, metrics);
+}
+
+// MARK: - 主片段
 
 fragment float4 fragmentMain(VertexOut in [[stage_in]],
                              texture2d<float> tex [[texture(0)]],
@@ -60,6 +732,62 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         p *= (1.0 + 0.20 * r2 + 0.05 * r2 * r2);
     }
 
+    // 虚拟巨幕场景：仅普通模式 + 非纯黑场景，纯黑保持原平面路径不变
+    if (u.mode == 0 && u.scene != 0) {
+        float tanHalf = 0.72 / max(u.scale, 0.2);
+        float3 cameraRay = normalize(float3(p.x * eyeAspect * tanHalf,
+                                            p.y * tanHalf, -1.0));
+        float3 dir = orientRay(cameraRay, u);
+
+        // 双眼相机原点按瞳距分离，场景与巨幕产生真实视差
+        float3 origin = float3(0.0);
+        if (u.eyeMode == 1) {
+            float separation = clamp(0.064 + u.ipd * 0.05, 0.045, 0.085);
+            origin.x = (eye == 0 ? -0.5 : 0.5) * separation;
+        }
+
+        ScreenMetrics metrics = makeScreenMetrics(u);
+        EnvHit env = sceneEnvironment(origin, dir, u, metrics);
+        ScreenHit screen = intersectScreen(origin, dir, metrics);
+        float3 ambient = u.ambientColor.rgb * u.ambientColor.w;
+
+        float3 color;
+        float chosenT;
+        if (screen.hit && screen.t < env.t) {
+            chosenT = screen.t;
+            if (abs(screen.q.x) <= 1.0 && abs(screen.q.y) <= 1.0) {
+                float2 sampleUV = float2(screen.q.x * 0.5 + 0.5,
+                                         0.5 - screen.q.y * 0.5);
+                color = tex.sample(s, sampleUV).rgb;
+                // 银幕轻微反光，不改变视频本身观感
+                float sheen = smoothstep(0.15, 1.0, screen.q.y)
+                    * (1.0 - abs(screen.q.x) * 0.35);
+                color += float3(0.030, 0.034, 0.040) * sheen;
+            } else {
+                // 巨幕边框与环境光描边
+                color = float3(0.018, 0.018, 0.022);
+                float rim = exp(-abs(screen.bezelDist) * 42.0);
+                color += ambient * rim * 0.35;
+                if (screen.q.y > 1.0) color += float3(0.035, 0.032, 0.030);
+            }
+        } else {
+            chosenT = env.t;
+            color = env.color;
+            // 银幕外溢光晕落在场景上
+            if (screen.glowHit && screen.t < env.t) {
+                float glow = exp(-max(screen.bezelDist, 0.0) * 1.65)
+                    * u.ambientColor.w * 0.42;
+                color += u.ambientColor.rgb * glow;
+            }
+        }
+
+        // 前景层：座椅 / 沙发 / 茶几 / 串灯
+        if (env.overlayAlpha > 0.0 && env.overlayT < chosenT) {
+            color = mix(color, env.overlayColor, env.overlayAlpha);
+        }
+        return float4(color, 1.0);
+    }
+
     float2 sampleUV = float2(0.0);
     bool inside = true;
 
@@ -67,27 +795,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         // 全景：视线方向 -> 等距柱状投影 UV
         float tanHalf = 1.0 / max(u.scale, 0.2);
         float3 ray = normalize(float3(p.x * eyeAspect * tanHalf, p.y * tanHalf, -1.0));
-
-        // 手指拖动旋转（相机空间：x 右 y 上 z 朝向观看者）
-        float cy = cos(u.drag.x), sy = sin(u.drag.x);
-        ray = float3(ray.x * cy + ray.z * sy, ray.y, -ray.x * sy + ray.z * cy);
-        float cp = cos(u.drag.y), sp = sin(u.drag.y);
-        ray = float3(ray.x, ray.y * cp - ray.z * sp, ray.y * sp + ray.z * cp);
-
-        // 相机空间 -> 设备空间，套头部姿态，再转回相机空间
-        float3 dev;
-        if (u.landscapeFlip == 0) {
-            dev = float3(ray.y, -ray.x, ray.z);
-        } else {
-            dev = float3(-ray.y, ray.x, ray.z);
-        }
-        float3 ref = quatRotate(u.headQuat, dev);
-        float3 dir;
-        if (u.landscapeFlip == 0) {
-            dir = float3(-ref.y, ref.x, ref.z);
-        } else {
-            dir = float3(ref.y, -ref.x, ref.z);
-        }
+        float3 dir = orientRay(ray, u);
 
         float lon = atan2(dir.x, -dir.z);
         float lat = asin(clamp(dir.y, -1.0, 1.0));

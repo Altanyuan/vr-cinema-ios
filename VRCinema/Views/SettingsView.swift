@@ -103,7 +103,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("0.2.0（M2 全格式）").foregroundStyle(.secondary)
+                        Text("0.4.0（虚拟巨幕场景）").foregroundStyle(.secondary)
                     }
                     Text("隐私：本 App 零收集、零上报、无广告、无统计 SDK。所有数据只存本机；除你主动打开的链接外，不发起网络请求。")
                         .font(.footnote)

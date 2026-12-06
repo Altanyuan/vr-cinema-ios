@@ -58,15 +58,15 @@ jobs:
           name: VRCinema-ipa
           path: VRCinema.ipa
 
-      - name: Publish to Release (m4)
+      - name: Publish to Release (v0.4.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view m4 >/dev/null 2>&1; then
-            gh release upload m4 VRCinema.ipa --clobber
+          if gh release view v0.4.0 >/dev/null 2>&1; then
+            gh release upload v0.4.0 VRCinema.ipa --clobber
           else
-            gh release create m4 VRCinema.ipa \
-              --title "VR影院 M2+M4（全格式+网页嗅探）" \
-              --notes "M2+M4 构建：FFmpeg 全格式（MKV/AVI/WMV/FLV/RMVB 等）、ASS 字幕、多音轨、网页视频嗅探、音量/亮度手势。未签名 IPA，下载后用 SideStore 自签安装（见 README）。" \
+            gh release create v0.4.0 VRCinema.ipa \
+              --title "VR影院 v0.4.0（虚拟巨幕场景）" \
+              --notes "v0.4.0：虚拟巨幕场景（纯黑/影院/客厅/户外，巨幕大小与距离可调、头部追踪视差、双眼真视差、银幕环境光），含 M2 全格式与 M4 网页嗅探。未签名 IPA，下载后用 SideStore/AltStore 自签安装（见 README）。" \
               --prerelease
           fi

@@ -30,6 +30,35 @@ enum DisplayMode: Int, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 虚拟巨幕场景，rawValue 与 Metal 着色器中的 scene 一致。
+/// 仅在普通模式生效；纯黑为默认，保持原平面播放行为。
+enum VirtualScene: Int, Codable, CaseIterable, Identifiable {
+    case black = 0
+    case cinema = 1
+    case livingRoom = 2
+    case outdoor = 3
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .black: return "纯黑"
+        case .cinema: return "影院"
+        case .livingRoom: return "客厅"
+        case .outdoor: return "户外"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .black: return "moon.fill"
+        case .cinema: return "film.fill"
+        case .livingRoom: return "sofa.fill"
+        case .outdoor: return "tree.fill"
+        }
+    }
+}
+
 /// 一个可播放的视频条目，来源分相册 / 沙盒导入 / 在线直链。
 struct MediaItem: Identifiable, Codable, Hashable {
     enum Source: Codable, Hashable {
