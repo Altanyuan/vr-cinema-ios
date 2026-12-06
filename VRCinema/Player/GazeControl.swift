@@ -13,6 +13,9 @@ enum GazeAction: Equatable {
     case scene(VirtualScene)
     case cycleRate
     case recenter
+    /// 退出眼镜分屏回单屏：眼镜模式下控制条被注视菜单接管，
+    /// 顶部眼镜开关够不着，菜单里必须有这个出口。
+    case exitGlasses
     case close
     // 图片幻灯
     case previousPhoto
@@ -197,6 +200,8 @@ final class GazeController: ObservableObject {
             },
             [
                 GazeMenuItem(action: .recenter, title: "回正视角", systemImage: "scope"),
+                GazeMenuItem(action: .exitGlasses, title: "退出眼镜",
+                             systemImage: "eyeglasses.slash"),
                 GazeMenuItem(action: .close, title: "关闭菜单", systemImage: "eye.slash.fill"),
             ],
         ]
@@ -227,6 +232,8 @@ final class GazeController: ObservableObject {
             [
                 GazeMenuItem(action: .cycleRate, title: "倍速 \(rateLabel)", systemImage: "speedometer"),
                 GazeMenuItem(action: .recenter, title: "回正视角", systemImage: "scope"),
+                GazeMenuItem(action: .exitGlasses, title: "退出眼镜",
+                             systemImage: "eyeglasses.slash"),
                 GazeMenuItem(action: .close, title: "关闭菜单", systemImage: "eye.slash.fill"),
             ],
         ]
@@ -452,7 +459,7 @@ final class GazeController: ObservableObject {
         cooldownUntil = now.addingTimeInterval(cooldown)
         lastActivity = now
         onAction?(action)
-        if action == .close || action == .exit {
+        if action == .close || action == .exit || action == .exitGlasses {
             closeMenu()
         }
     }
@@ -669,6 +676,7 @@ struct GazeMenuOverlay: View {
                         .font(.system(size: 12 * layout.scale, weight: .medium))
                         .monospacedDigit()
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
         }

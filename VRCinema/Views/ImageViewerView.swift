@@ -549,6 +549,17 @@ struct ImageViewerView: View {
             recenter()
             gazeController.reanchor()
             showToast("已回正")
+        case .exitGlasses:
+            // 照片转3D 同样自动开眼镜：退出时切回普通，
+            // 免得单屏还跑深度推理；其他模式保持不变。
+            if renderState.mode == .convert3D {
+                setMode(.normal)
+            }
+            renderState.glasses = false
+            gazeController.glassesMode = false
+            gazeController.closeMenu()
+            withAnimation { showControls = true }
+            showToast("眼镜模式关")
         case .close:
             break
         default:

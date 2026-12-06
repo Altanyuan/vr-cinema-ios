@@ -849,6 +849,17 @@ struct PlayerView: View {
             dragBasePitch = 0
             gazeController.reanchor()
             showToast("已回正")
+        case .exitGlasses:
+            // 转3D 是自动开眼镜的模式：退出眼镜时一并切回普通，
+            // 免得单屏还跑深度推理；其他模式保持不变。
+            if renderState.mode == .convert3D {
+                setMode(.normal)
+            }
+            renderState.glasses = false
+            gazeController.glassesMode = false
+            gazeController.closeMenu()
+            withAnimation { showControls = true }
+            showToast("眼镜模式关")
         case .close:
             break // 控制器已关闭菜单
         case .previousPhoto, .nextPhoto, .cycleInterval, .cyclePhotoMode:
