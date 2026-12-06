@@ -46,6 +46,8 @@ struct ContentView: View {
                 .tabItem { Label("服务器", systemImage: "server.rack") }
             HistoryView()
                 .tabItem { Label("历史", systemImage: "clock.arrow.circlepath") }
+            BrowserView()
+                .tabItem { Label("浏览器", systemImage: "globe") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
