@@ -119,6 +119,13 @@ struct PlayerView: View {
         .onChange(of: renderState.screenDistance) { _, value in
             store.virtualScreenDistance = value
         }
+        .onChange(of: renderState.stereoStrength) { _, value in
+            store.stereoStrength = value
+        }
+        .onChange(of: renderState.mode) { _, mode in
+            // 含恢复上次保存的转3D 模式：自动开眼镜分屏才有立体感
+            if mode == .convert3D { renderState.glasses = true }
+        }
         .modifier(GazeSyncModifier(engine: engine, store: store,
                                    renderState: renderState,
                                    brightness: brightness,
@@ -153,6 +160,7 @@ struct PlayerView: View {
         renderState.scene = VirtualScene(rawValue: store.virtualSceneRaw) ?? .black
         renderState.screenSize = min(max(store.virtualScreenSize, 2.4), 8.0)
         renderState.screenDistance = min(max(store.virtualScreenDistance, 2.5), 8.0)
+        renderState.stereoStrength = min(max(store.stereoStrength, 0), 2)
         gazeController.gazeEnabled = store.gazeSelectionOn
         gazeController.nodEnabled = store.nodConfirmOn
         gazeController.glassesMode = renderState.glasses
@@ -189,6 +197,7 @@ struct PlayerView: View {
         store.virtualSceneRaw = renderState.scene.rawValue
         store.virtualScreenSize = renderState.screenSize
         store.virtualScreenDistance = renderState.screenDistance
+        store.stereoStrength = renderState.stereoStrength
         OrientationLock.set(.portrait)
     }
 
@@ -736,8 +745,13 @@ struct PlayerView: View {
         renderState.mode = mode
         modeDecided = true
         store.saveMode(item: engine.currentMediaItem, mode: mode)
-        if mode != .normal, renderState.scene != .black {
-            showToast("\(mode.title) · 场景在普通模式生效")
+        if mode == .convert3D {
+            // 转3D 只有眼镜分屏才有立体感，自动打开分屏；
+            // 虚拟巨幕场景可叠加（巨幕上播转3D），不切走场景。
+            renderState.glasses = true
+            showToast("转3D · 眼镜分屏开，强度在调节面板")
+        } else if mode != .normal, renderState.scene != .black {
+            showToast("\(mode.title) · 场景在普通/转3D模式生效")
         } else {
             showToast(mode.title)
         }
@@ -748,9 +762,11 @@ struct PlayerView: View {
         renderState.scene = scene
         gazeController.currentScene = scene
         store.virtualSceneRaw = scene.rawValue
-        // 场景是普通视频的虚拟巨幕：选中非纯黑场景时自动切普通模式，
-        // 切到全景/3D 时保留场景选择，回到普通模式自动恢复。
-        if scene != .black, renderState.mode != .normal {
+        // 场景是普通视频的虚拟巨幕：选中非纯黑场景时自动切普通模式
+        // （转3D 可叠加在巨幕上，保持不切），切到全景/左右3D 时保留
+        // 场景选择，回到普通/转3D模式自动恢复。
+        if scene != .black, renderState.mode != .normal,
+           renderState.mode != .convert3D {
             setMode(.normal)
         }
         showToast(scene == .black ? "纯黑" : "\(scene.title)场景")
@@ -831,8 +847,9 @@ struct PlayerView: View {
                         }
                         .pickerStyle(.segmented)
                         if renderState.scene != .black {
-                            if renderState.mode != .normal {
-                                Text("场景在普通模式下生效")
+                            if renderState.mode != .normal,
+                               renderState.mode != .convert3D {
+                                Text("场景在普通/转3D模式下生效")
                                     .font(.caption)
                                     .foregroundStyle(.white.opacity(0.65))
                             }
@@ -845,6 +862,22 @@ struct PlayerView: View {
                         }
                     }
 
+                    if renderState.mode == .convert3D {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("立体强度").font(.subheadline)
+                                Spacer()
+                                Text(String(format: "%.2f", renderState.stereoStrength))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
+                            Slider(value: $renderState.stereoStrength, in: 0...2)
+                                .onChange(of: renderState.stereoStrength) { _, _ in touch() }
+                            Text("普通影片实时估深度生成视差（伪 3D）：强度越大立体感越强，边缘拉扯也越明显。眼镜分屏下生效，可叠加虚拟巨幕场景。")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
+                    }
                     sliderRow(title: "瞳距", value: $renderState.ipd, range: -0.12...0.12)
                     sliderRow(title: "缩放", value: $renderState.scale, range: 0.5...3.0)
                     sliderRow(title: "上下偏移", value: $renderState.yOffset, range: -0.25...0.25)

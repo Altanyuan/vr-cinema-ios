@@ -7,6 +7,8 @@ enum DisplayMode: Int, Codable, CaseIterable, Identifiable {
     case tb3D = 2
     case pano180 = 3
     case pano360 = 4
+    /// 普通 2D 视频实时估深度、双眼反向偏移生成视差（伪 3D）。
+    case convert3D = 5
 
     var id: Int { rawValue }
 
@@ -17,6 +19,7 @@ enum DisplayMode: Int, Codable, CaseIterable, Identifiable {
         case .tb3D: return "上下3D"
         case .pano180: return "180°全景"
         case .pano360: return "360°全景"
+        case .convert3D: return "转3D"
         }
     }
 

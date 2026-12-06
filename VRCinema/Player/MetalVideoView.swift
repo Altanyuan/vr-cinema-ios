@@ -17,6 +17,8 @@ final class RenderState: ObservableObject {
     /// 虚拟巨幕宽度 / 距离（米），由播放页滑杆调节并持久化。
     @Published var screenSize: Double = 4.8
     @Published var screenDistance: Double = 4.2
+    /// 转3D 立体强度（0–2，默认 1），调节面板滑杆并持久化。
+    @Published var stereoStrength: Double = 1.0
     var dragYaw: Float = 0
     var dragPitch: Float = 0
 
@@ -50,6 +52,10 @@ struct RenderUniforms {
     var landscapeFlip: Int32 = 0
     var scene: Int32 = 0
     var pad: Int32 = 0
+    var stereoStrength: Float = 1
+    var convert3D: Int32 = 0
+    var depthReady: Int32 = 0
+    var pad2: Int32 = 0
 }
 
 struct MetalVideoView: UIViewRepresentable {
@@ -89,6 +95,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var lastTexture: MTLTexture?
     private var blackTexture: MTLTexture?
     private var frameCounter = 0
+    private var depthEstimator: DepthEstimator?
     private var ambientRGB = SIMD3<Float>(0.25, 0.28, 0.35)
     private var ambientIntensity: Float = 0.35
 
@@ -114,6 +121,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
         blackDescriptor.usage = .shaderRead
         blackTexture = device.makeTexture(descriptor: blackDescriptor)
+        depthEstimator = DepthEstimator(device: device)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -133,9 +141,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let pixelBuffer, let texture = currentFrameTexture(pixelBuffer: pixelBuffer) {
             lastTexture = texture
         }
-        if renderState.mode == .normal, renderState.scene != .black,
+        if (renderState.mode == .normal || renderState.mode == .convert3D),
+           renderState.scene != .black,
            frameCounter % 18 == 0, let pixelBuffer {
             updateAmbientColor(pixelBuffer: pixelBuffer)
+        }
+        // 转3D：仅该模式喂帧做深度估计（内部限频/后台队列）；
+        // 切走即释放模型，零开销。两条解码路径统一 BGRA 帧都适用。
+        let convert3D = renderState.mode == .convert3D
+        depthEstimator?.setEnabled(convert3D)
+        if convert3D, let pixelBuffer {
+            depthEstimator?.submit(pixelBuffer: pixelBuffer)
         }
         let texture = lastTexture ?? blackTexture
 
@@ -164,11 +180,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         uniforms.distortion = renderState.distortion ? 1 : 0
         uniforms.landscapeFlip = currentLandscapeFlip()
         uniforms.scene = Int32(renderState.scene.rawValue)
+        uniforms.stereoStrength = Float(min(max(renderState.stereoStrength, 0), 2))
+        uniforms.convert3D = convert3D ? 1 : 0
+        uniforms.depthReady = (depthEstimator?.isReady ?? false) ? 1 : 0
 
         encoder.setRenderPipelineState(pipeline)
         if let texture {
             encoder.setFragmentTexture(texture, index: 0)
         }
+        // 深度纹理（index 1）；未就绪时绑黑纹理，shader 按 depthReady 跳过
+        encoder.setFragmentTexture(depthEstimator?.currentTexture() ?? blackTexture,
+                                   index: 1)
         withUnsafeBytes(of: &uniforms) { bytes in
             if let base = bytes.baseAddress {
                 encoder.setFragmentBytes(base, length: bytes.count, index: 0)

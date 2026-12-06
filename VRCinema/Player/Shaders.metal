@@ -20,6 +20,10 @@ struct Uniforms {
     int landscapeFlip;    // 0 手机顶部朝左 1 手机顶部朝右
     int scene;            // 0 纯黑 1 影院 2 客厅 3 户外
     int pad;
+    float stereoStrength; // 转3D 立体强度 0–2，默认 1
+    int convert3D;        // 1 转3D 模式（mode 5）
+    int depthReady;       // 1 深度图已就绪
+    int pad2;
 };
 
 struct VertexOut {
@@ -726,10 +730,38 @@ static EnvHit sceneEnvironment(float3 origin, float3 dir,
     return outdoorEnvironment(origin, dir, u, metrics);
 }
 
+// MARK: - 转3D 深度 warp
+
+/// DIBR 式双眼反向水平偏移：近处（深度图亮）在左眼右移、右眼左移，
+/// 逆映射采样即反向取样。深度边缘四邻域平均羽化减少拉扯；
+/// 边缘空洞靠 clamp 拉伸边缘像素填充（伪 3D 固有瑕疵，强度越大越明显）。
+/// 仅眼镜分屏时生效：单眼同图偏移只会扭曲画面，没有立体意义。
+static float2 stereoWarpUV(float2 uv, int eye,
+                           texture2d<float> depthTex,
+                           constant Uniforms &u) {
+    if (u.convert3D == 0 || u.depthReady == 0 || u.eyeMode == 0) return uv;
+    constexpr sampler ds(address::clamp_to_edge, filter::linear);
+    float2 duv = clamp(uv, float2(0.0), float2(1.0));
+    float d = depthTex.sample(ds, duv).r;
+    float2 texel = float2(1.5 / 518.0, 1.5 / 392.0);
+    float feather = 0.25 * (depthTex.sample(ds, duv + float2(texel.x, 0.0)).r
+                          + depthTex.sample(ds, duv - float2(texel.x, 0.0)).r
+                          + depthTex.sample(ds, duv + float2(0.0, texel.y)).r
+                          + depthTex.sample(ds, duv - float2(0.0, texel.y)).r);
+    d = mix(d, feather, 0.5);
+    // 强度 1 时单眼最大偏移约 ±1.75% 画面宽（双眼总视差约 3.5%）
+    float disparity = (d - 0.5) * u.stereoStrength * 0.035;
+    int srcEye = u.swapEyes == 1 ? 1 - eye : eye;
+    float eyeSign = srcEye == 0 ? 1.0 : -1.0;
+    uv.x = clamp(uv.x - eyeSign * disparity, 0.001, 0.999);
+    return uv;
+}
+
 // MARK: - 主片段
 
 fragment float4 fragmentMain(VertexOut in [[stage_in]],
                              texture2d<float> tex [[texture(0)]],
+                             texture2d<float> depthTex [[texture(1)]],
                              constant Uniforms &u [[buffer(0)]]) {
     constexpr sampler s(address::clamp_to_edge, filter::linear);
     float2 uv = in.uv;
@@ -752,8 +784,9 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         p *= (1.0 + 0.20 * r2 + 0.05 * r2 * r2);
     }
 
-    // 虚拟巨幕场景：仅普通模式 + 非纯黑场景，纯黑保持原平面路径不变
-    if (u.mode == 0 && u.scene != 0) {
+    // 虚拟巨幕场景：普通/转3D 模式 + 非纯黑场景（转3D 可叠加在巨幕上），
+    // 纯黑保持原平面路径不变
+    if ((u.mode == 0 || u.mode == 5) && u.scene != 0) {
         float tanHalf = 0.72 / max(u.scale, 0.2);
         float3 cameraRay = normalize(float3(p.x * eyeAspect * tanHalf,
                                             p.y * tanHalf, -1.0));
@@ -778,6 +811,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
             if (abs(screen.q.x) <= 1.0 && abs(screen.q.y) <= 1.0) {
                 float2 sampleUV = float2(screen.q.x * 0.5 + 0.5,
                                          0.5 - screen.q.y * 0.5);
+                sampleUV = stereoWarpUV(sampleUV, eye, depthTex, u);
                 color = tex.sample(s, sampleUV).rgb;
                 // 银幕轻微反光，不改变视频本身观感
                 float sheen = smoothstep(0.15, 1.0, screen.q.y)
@@ -859,5 +893,6 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
     if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    return tex.sample(s, sampleUV);
+    // 转3D 平面路径（纯黑场景）：深度 warp 后采样；其余模式 convert3D=0 直通
+    return tex.sample(s, stereoWarpUV(sampleUV, eye, depthTex, u));
 }

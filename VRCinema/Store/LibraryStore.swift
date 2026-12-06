@@ -35,6 +35,10 @@ final class LibraryStore: ObservableObject {
     @Published var virtualScreenDistance: Double {
         didSet { UserDefaults.standard.set(virtualScreenDistance, forKey: "virtualScreenDistance") }
     }
+    /// 转3D 立体强度（0–2，默认 1），调节面板滑杆。
+    @Published var stereoStrength: Double {
+        didSet { UserDefaults.standard.set(stereoStrength, forKey: "stereoStrength") }
+    }
     /// 眼镜模式注视选择（盯住菜单按钮约 1 秒触发），默认开。
     @Published var gazeSelectionOn: Bool {
         didSet { UserDefaults.standard.set(gazeSelectionOn, forKey: "gazeSelectionOn") }
@@ -71,6 +75,7 @@ final class LibraryStore: ObservableObject {
         virtualSceneRaw = defaults.object(forKey: "virtualSceneRaw") as? Int ?? VirtualScene.black.rawValue
         virtualScreenSize = defaults.object(forKey: "virtualScreenSize") as? Double ?? 4.8
         virtualScreenDistance = defaults.object(forKey: "virtualScreenDistance") as? Double ?? 4.2
+        stereoStrength = defaults.object(forKey: "stereoStrength") as? Double ?? 1.0
         gazeSelectionOn = defaults.object(forKey: "gazeSelectionOn") as? Bool ?? true
         nodConfirmOn = defaults.object(forKey: "nodConfirmOn") as? Bool ?? true
         gazeMenuScale = defaults.object(forKey: "gazeMenuScale") as? Double ?? 0.88

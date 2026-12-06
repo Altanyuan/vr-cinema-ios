@@ -123,12 +123,12 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("0.5.0（注视操控）").foregroundStyle(.secondary)
+                        Text("0.6.0（普通影片转3D）").foregroundStyle(.secondary)
                     }
                     Text("隐私：本 App 零收集、零上报、无广告、无统计 SDK。所有数据只存本机；除你主动打开的链接外，不发起网络请求。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("全格式解码由 FFmpeg 7.1.1（LGPL-2.1，CI 自编译仅解码版）提供，许可证全文随 App 附带。开源许可证：MIT。手机放入眼镜盒子时请顶部朝左，陀螺仪方向才正确；顶部朝右也可自动适配。")
+                    Text("全格式解码由 FFmpeg 7.1.1（LGPL-2.1，CI 自编译仅解码版）提供，许可证全文随 App 附带。转3D 深度估计由 Depth Anything V2 Small（Apache-2.0）提供，全部在本机运行。开源许可证：MIT。手机放入眼镜盒子时请顶部朝左，陀螺仪方向才正确；顶部朝右也可自动适配。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
