@@ -79,7 +79,7 @@ final class BrowserViewModel: ObservableObject {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.javaScriptCanOpenWindowsAutomatically = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.applicationNameForUserAgent = "Version/17.0 Safari/605.1.15"
 
         let script = WKUserScript(source: SnifferScript.source,
