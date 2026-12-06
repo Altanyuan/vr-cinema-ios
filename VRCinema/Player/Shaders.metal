@@ -24,6 +24,11 @@ struct Uniforms {
     int convert3D;        // 1 转3D 模式（mode 5）
     int depthReady;       // 1 深度图已就绪
     int pad2;
+    // 图片幻灯过渡：x 淡入进度（1=当前图完全显示）y Ken Burns 缩放
+    // （采样窗缩放，1=原图，<1 推近）zw Ken Burns 平移偏移（UV 单位）
+    float4 transition;
+    // x 上一张图宽高比（淡入时按比例适配，避免拉伸）；其余保留
+    float4 extra;
 };
 
 struct VertexOut {
@@ -757,13 +762,44 @@ static float2 stereoWarpUV(float2 uv, int eye,
     return uv;
 }
 
+// MARK: - 图片幻灯过渡（淡入淡出 + Ken Burns）
+
+/// Ken Burns：采样窗缓慢缩放/平移。仅普通/转3D 模式应用
+/// （全景模式缩放会扭曲投影，不做）；视频路径 transition 为恒等值。
+static float2 kenBurnsUV(float2 uv, constant Uniforms &u) {
+    if (u.mode != 0 && u.mode != 5) return uv;
+    float2 result = (uv - 0.5) * u.transition.y + 0.5 + u.transition.zw;
+    return clamp(result, float2(0.001), float2(0.999));
+}
+
+/// 采样当前帧，幻灯切换时与上一张交叉淡化。上一张按自身宽高比
+/// 在当前画面矩形内适配（fit-inside），比例不同也不拉伸，
+/// 适配范围外按黑色淡出。视频路径 fade=1，直通当前帧。
+static float3 sampleFrame(texture2d<float> tex, texture2d<float> prevTex,
+                          float2 uv, constant Uniforms &u) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float3 current = tex.sample(s, uv).rgb;
+    float fade = clamp(u.transition.x, 0.0, 1.0);
+    if (fade >= 0.999) return current;
+    float prevAspect = max(u.extra.x, 0.05);
+    float currentAspect = max(u.videoAspect, 0.05);
+    float2 fraction = float2(min(1.0, prevAspect / currentAspect),
+                             min(1.0, currentAspect / prevAspect));
+    float2 prevUV = 0.5 + (uv - 0.5) / fraction;
+    float3 previous = float3(0.0);
+    if (prevUV.x >= 0.0 && prevUV.x <= 1.0 && prevUV.y >= 0.0 && prevUV.y <= 1.0) {
+        previous = prevTex.sample(s, prevUV).rgb;
+    }
+    return mix(previous, current, fade);
+}
+
 // MARK: - 主片段
 
 fragment float4 fragmentMain(VertexOut in [[stage_in]],
                              texture2d<float> tex [[texture(0)]],
                              texture2d<float> depthTex [[texture(1)]],
+                             texture2d<float> prevTex [[texture(2)]],
                              constant Uniforms &u [[buffer(0)]]) {
-    constexpr sampler s(address::clamp_to_edge, filter::linear);
     float2 uv = in.uv;
 
     int eye = 0;
@@ -811,8 +847,9 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
             if (abs(screen.q.x) <= 1.0 && abs(screen.q.y) <= 1.0) {
                 float2 sampleUV = float2(screen.q.x * 0.5 + 0.5,
                                          0.5 - screen.q.y * 0.5);
+                sampleUV = kenBurnsUV(sampleUV, u);
                 sampleUV = stereoWarpUV(sampleUV, eye, depthTex, u);
-                color = tex.sample(s, sampleUV).rgb;
+                color = sampleFrame(tex, prevTex, sampleUV, u);
                 // 银幕轻微反光，不改变视频本身观感
                 float sheen = smoothstep(0.15, 1.0, screen.q.y)
                     * (1.0 - abs(screen.q.x) * 0.35);
@@ -893,6 +930,8 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
     if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    // 转3D 平面路径（纯黑场景）：深度 warp 后采样；其余模式 convert3D=0 直通
-    return tex.sample(s, stereoWarpUV(sampleUV, eye, depthTex, u));
+    // 转3D 平面路径（纯黑场景）：深度 warp 后采样；其余模式 convert3D=0 直通。
+    // 图片幻灯：Ken Burns 采样窗（普通/转3D）+ 与上一张交叉淡化。
+    float2 finalUV = stereoWarpUV(kenBurnsUV(sampleUV, u), eye, depthTex, u);
+    return float4(sampleFrame(tex, prevTex, finalUV, u), 1.0);
 }

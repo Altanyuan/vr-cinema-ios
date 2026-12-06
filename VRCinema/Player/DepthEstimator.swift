@@ -92,6 +92,19 @@ final class DepthEstimator: @unchecked Sendable {
         return enabled && hasDepth
     }
 
+    /// 静图换图时重置：清掉上一张的深度与平滑状态，避免串图；
+    /// generation 自增使在途推理结果作废。模型保持加载不释放。
+    func resetDepth() {
+        lock.lock()
+        generation += 1
+        hasDepth = false
+        lastSubmitTime = 0
+        lock.unlock()
+        queue.async { [weak self] in
+            self?.smoothed = []
+        }
+    }
+
     /// 当前深度纹理（r8Unorm，越亮越近）；无深度时返回 nil。
     func currentTexture() -> MTLTexture? {
         lock.lock()
@@ -102,17 +115,19 @@ final class DepthEstimator: @unchecked Sendable {
 
     /// 渲染线程每帧调用（两条解码路径统一的 BGRA 帧）：
     /// 内部限频 + 防重入，绝大多数帧直接返回。
-    func submit(pixelBuffer: CVPixelBuffer) {
+    /// 返回是否真正受理（静图只推理一次时靠它判断要不要重试）。
+    @discardableResult
+    func submit(pixelBuffer: CVPixelBuffer) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         guard enabled, !busy else {
             lock.unlock()
-            return
+            return false
         }
         let interval = max(adaptiveInterval, thermalInterval())
         guard now - lastSubmitTime >= interval else {
             lock.unlock()
-            return
+            return false
         }
         busy = true
         lastSubmitTime = now
@@ -133,6 +148,7 @@ final class DepthEstimator: @unchecked Sendable {
             self.adaptiveInterval = min(max(elapsed * 2.2, 1.0 / 15.0), 0.5)
             self.lock.unlock()
         }
+        return true
     }
 
     private func thermalInterval() -> TimeInterval {

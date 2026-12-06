@@ -55,6 +55,18 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("图片幻灯") {
+                    Picker("自动播放间隔", selection: $store.slideshowInterval) {
+                        ForEach([3.0, 5.0, 10.0, 15.0, 30.0], id: \.self) { seconds in
+                            Text("\(Int(seconds)) 秒").tag(seconds)
+                        }
+                    }
+                    Toggle("Ken Burns 缓慢缩放平移", isOn: $store.kenBurnsOn)
+                    Text("媒体库切到「图片」点开一张上巨幕，幻灯自动播放、淡入淡出切换，宽高比约 2:1 的全景照片默认 360° 看。Ken Burns 只在自动播放时缓慢推近/拉远，暂停时静止；觉得晕可以关掉。眼镜模式注视菜单可切图、调间隔与模式。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("字幕") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -109,7 +121,7 @@ struct SettingsView: View {
                         Text(byteString(cacheBytes)).foregroundStyle(.secondary)
                     }
                     HStack {
-                        Text("已导入视频")
+                        Text("已导入文件")
                         Spacer()
                         Text(byteString(importedBytes)).foregroundStyle(.secondary)
                     }
@@ -123,7 +135,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本")
                         Spacer()
-                        Text("0.6.1（注视准星仅菜单打开时显示）").foregroundStyle(.secondary)
+                        Text("0.7.0（图片幻灯上巨幕）").foregroundStyle(.secondary)
                     }
                     Text("隐私：本 App 零收集、零上报、无广告、无统计 SDK。所有数据只存本机；除你主动打开的链接外，不发起网络请求。")
                         .font(.footnote)

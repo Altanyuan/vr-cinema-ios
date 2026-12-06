@@ -1,3 +1,4 @@
+import ImageIO
 import Photos
 import SwiftUI
 import UniformTypeIdentifiers
@@ -8,16 +9,32 @@ struct PlayingContext: Identifiable {
     var index: Int
 }
 
+struct PhotoViewingContext: Identifiable {
+    let id = UUID()
+    var items: [PhotoItem]
+    var index: Int
+}
+
 struct LibraryView: View {
     @EnvironmentObject private var store: LibraryStore
+    @State private var libraryTab: LibraryTab = .video
     @State private var photoAssets: [PHAsset] = []
+    @State private var imageAssets: [PHAsset] = []
     @State private var authStatus: PHAuthorizationStatus = .notDetermined
     @State private var sandboxItems: [MediaItem] = []
+    @State private var sandboxImages: [PhotoItem] = []
     @State private var searchText = ""
     @State private var showImporter = false
     @State private var showLinkSheet = false
     @State private var playing: PlayingContext?
+    @State private var viewing: PhotoViewingContext?
     @State private var alertMessage: String?
+
+    private enum LibraryTab: String, CaseIterable, Identifiable {
+        case video = "视频"
+        case photo = "图片"
+        var id: String { rawValue }
+    }
 
     private let columns = [GridItem(.adaptive(minimum: 108), spacing: 10)]
 
@@ -33,24 +50,50 @@ struct LibraryView: View {
         return types
     }
 
+    /// 图片导入：JPG / PNG / HEIC / WebP。
+    static var imageImportContentTypes: [UTType] {
+        var types: [UTType] = [.jpeg, .png, .heic, .webP, .image]
+        for ext in MediaFormats.images {
+            if let type = UTType(filenameExtension: ext) {
+                types.append(type)
+            }
+        }
+        return types
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    photoSection
-                    sandboxSection
-                    bookmarkSection
+                    Picker("媒体类型", selection: $libraryTab) {
+                        ForEach(LibraryTab.allCases) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if libraryTab == .video {
+                        photoSection
+                        sandboxSection
+                        bookmarkSection
+                    } else {
+                        imageSection
+                        sandboxImageSection
+                    }
                 }
                 .padding()
             }
             .navigationTitle("VR影院")
-            .searchable(text: $searchText, prompt: "搜索视频")
+            .searchable(text: $searchText,
+                        prompt: libraryTab == .video ? "搜索视频" : "搜索图片")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showLinkSheet = true
-                    } label: {
-                        Label("打开链接", systemImage: "link")
+                if libraryTab == .video {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showLinkSheet = true
+                        } label: {
+                            Label("打开链接", systemImage: "link")
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -64,9 +107,12 @@ struct LibraryView: View {
             .onAppear {
                 refreshAuthAndPhotos()
                 sandboxItems = store.sandboxVideos()
+                sandboxImages = store.sandboxImages()
             }
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: Self.importContentTypes,
+                          allowedContentTypes: libraryTab == .video
+                              ? Self.importContentTypes
+                              : Self.imageImportContentTypes,
                           allowsMultipleSelection: true) { result in
                 handleImport(result)
             }
@@ -80,6 +126,9 @@ struct LibraryView: View {
             }
             .fullScreenCover(item: $playing) { context in
                 PlayerView(items: context.items, startIndex: context.index, store: store)
+            }
+            .fullScreenCover(item: $viewing) { context in
+                ImageViewerView(items: context.items, startIndex: context.index, store: store)
             }
             .alert("提示", isPresented: Binding(
                 get: { alertMessage != nil },
@@ -105,7 +154,8 @@ struct LibraryView: View {
                 } else {
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(filteredPhotoAssets, id: \.localIdentifier) { asset in
-                            PhotoThumbnailCell(asset: asset)
+                            PhotoThumbnailCell(asset: asset,
+                                               badge: formatTime(asset.duration))
                                 .onTapGesture {
                                     playPhoto(asset)
                                 }
@@ -148,7 +198,7 @@ struct LibraryView: View {
         if let filename = PHAssetResource.assetResources(for: asset).first?.originalFilename {
             return (filename as NSString).deletingPathExtension
         }
-        return "相册视频"
+        return asset.mediaType == .image ? "相册图片" : "相册视频"
     }
 
     private func playPhoto(_ asset: PHAsset) {
@@ -187,6 +237,134 @@ struct LibraryView: View {
             assets.append(asset)
         }
         photoAssets = assets
+        fetchImages()
+    }
+
+    private func fetchImages() {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+        let result = PHAsset.fetchAssets(with: .image, options: options)
+        var assets: [PHAsset] = []
+        result.enumerateObjects { asset, _, _ in
+            assets.append(asset)
+        }
+        imageAssets = assets
+    }
+
+    // MARK: - 相册图片（幻灯）
+
+    private var imageSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("相册图片", systemImage: "photo.stack")
+            switch authStatus {
+            case .authorized, .limited:
+                if filteredImageAssets.isEmpty {
+                    Text(searchText.isEmpty ? "相册里没有图片。" : "没有匹配的图片。")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("点开一张上巨幕看，幻灯自动播放；宽高比约 2:1 的全景照片默认 360° 看。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(filteredImageAssets, id: \.localIdentifier) { asset in
+                            PhotoThumbnailCell(
+                                asset: asset,
+                                badge: isPanorama(asset) ? "360°" : nil)
+                                .onTapGesture {
+                                    openImage(asset)
+                                }
+                        }
+                    }
+                }
+                if authStatus == .limited {
+                    Text("当前只授权了选中的照片，可在系统设置中改为全部照片。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            case .notDetermined:
+                Button("授权访问相册") {
+                    requestPhotoAccess()
+                }
+                .buttonStyle(.borderedProminent)
+            default:
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("相册权限未开启，无法列出相册图片。")
+                        .foregroundStyle(.secondary)
+                    Button("去系统设置开启") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+
+    private var filteredImageAssets: [PHAsset] {
+        guard !searchText.isEmpty else { return imageAssets }
+        return imageAssets.filter {
+            photoTitle($0).localizedCaseInsensitiveContains(searchText)
+        }
+    }
+
+    private func isPanorama(_ asset: PHAsset) -> Bool {
+        guard asset.pixelHeight > 0 else { return false }
+        let aspect = Double(asset.pixelWidth) / Double(asset.pixelHeight)
+        return aspect >= 1.85 && aspect <= 2.2
+    }
+
+    private func openImage(_ asset: PHAsset) {
+        let items = filteredImageAssets.map {
+            PhotoItem(source: .photo(localIdentifier: $0.localIdentifier),
+                      title: photoTitle($0),
+                      pixelSize: CGSize(width: $0.pixelWidth, height: $0.pixelHeight))
+        }
+        let index = filteredImageAssets.firstIndex {
+            $0.localIdentifier == asset.localIdentifier
+        } ?? 0
+        viewing = PhotoViewingContext(items: items, index: index)
+    }
+
+    // MARK: - 已导入图片
+
+    private var sandboxImageSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("已导入图片", systemImage: "folder")
+            if filteredSandboxImages.isEmpty {
+                Text("还没有导入的图片。点右上角导入 JPG / PNG / HEIC / WebP。")
+                    .foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(filteredSandboxImages) { item in
+                        SandboxImageCell(item: item)
+                            .onTapGesture {
+                                let index = filteredSandboxImages.firstIndex {
+                                    $0.id == item.id
+                                } ?? 0
+                                viewing = PhotoViewingContext(
+                                    items: filteredSandboxImages, index: index)
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    if case .sandbox(let filename) = item.source {
+                                        store.deleteSandboxImage(filename: filename)
+                                        sandboxImages = store.sandboxImages()
+                                    }
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                    }
+                }
+            }
+        }
+    }
+
+    private var filteredSandboxImages: [PhotoItem] {
+        guard !searchText.isEmpty else { return sandboxImages }
+        return sandboxImages.filter { $0.title.localizedCaseInsensitiveContains(searchText) }
     }
 
     // MARK: - 已导入
@@ -239,15 +417,20 @@ struct LibraryView: View {
         var subtitleCount = 0
         for url in urls {
             do {
-                _ = try store.importFile(from: url)
-                if MediaFormats.subtitles.contains(url.pathExtension.lowercased()) {
-                    subtitleCount += 1
+                if MediaFormats.isSupportedImage(extension: url.pathExtension) {
+                    _ = try store.importImageFile(from: url)
+                } else {
+                    _ = try store.importFile(from: url)
+                    if MediaFormats.subtitles.contains(url.pathExtension.lowercased()) {
+                        subtitleCount += 1
+                    }
                 }
             } catch {
                 errors.append(error.localizedDescription)
             }
         }
         sandboxItems = store.sandboxVideos()
+        sandboxImages = store.sandboxImages()
         if !errors.isEmpty {
             alertMessage = errors.joined(separator: "\n")
         } else if subtitleCount > 0 {
@@ -308,6 +491,7 @@ struct LibraryView: View {
 
 struct PhotoThumbnailCell: View {
     let asset: PHAsset
+    var badge: String?
     @State private var image: UIImage?
     @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
 
@@ -320,20 +504,26 @@ struct PhotoThumbnailCell: View {
                         .scaledToFill()
                 } else {
                     Color.gray.opacity(0.25)
-                        .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
+                        .overlay {
+                            Image(systemName: asset.mediaType == .image
+                                  ? "photo" : "film")
+                                .foregroundStyle(.secondary)
+                        }
                 }
             }
             .frame(height: 76)
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
-            Text(formatTime(asset.duration))
-                .font(.caption2.monospacedDigit())
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(.black.opacity(0.6), in: Capsule())
-                .foregroundStyle(.white)
-                .padding(5)
+            if let badge {
+                Text(badge)
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .foregroundStyle(.white)
+                    .padding(5)
+            }
         }
         .onAppear(perform: loadThumbnail)
         .onDisappear {
@@ -358,6 +548,64 @@ struct PhotoThumbnailCell: View {
                 DispatchQueue.main.async { image = result }
             }
         }
+    }
+}
+
+// MARK: - 已导入图片缩略图
+
+struct SandboxImageCell: View {
+    let item: PhotoItem
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Group {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Color.gray.opacity(0.25)
+                        .overlay { Image(systemName: "photo").foregroundStyle(.secondary) }
+                }
+            }
+            .frame(height: 76)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+            Text(item.title)
+                .font(.caption2)
+                .lineLimit(1)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.6), in: Capsule())
+                .foregroundStyle(.white)
+                .padding(5)
+        }
+        .task {
+            image = await Self.loadThumbnail(item: item)
+        }
+    }
+
+    private static func loadThumbnail(item: PhotoItem) async -> UIImage? {
+        guard case .sandbox(let filename) = item.source else { return nil }
+        return await Task.detached(priority: .utility) {
+            let documents = FileManager.default.urls(
+                for: .documentDirectory, in: .userDomainMask)[0]
+            let url = documents.appendingPathComponent("Pictures", isDirectory: true)
+                .appendingPathComponent(filename)
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+                return nil
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 320
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+                source, 0, options as CFDictionary) else { return nil }
+            return UIImage(cgImage: cgImage)
+        }.value
     }
 }
 

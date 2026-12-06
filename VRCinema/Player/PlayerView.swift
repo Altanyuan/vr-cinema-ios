@@ -49,7 +49,7 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            MetalVideoView(engine: engine, renderState: renderState, motion: motion)
+            MetalVideoView(source: engine, renderState: renderState, motion: motion)
                 .ignoresSafeArea()
             gestureLayer
             subtitleOverlay

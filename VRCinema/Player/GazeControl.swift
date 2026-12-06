@@ -14,6 +14,11 @@ enum GazeAction: Equatable {
     case cycleRate
     case recenter
     case close
+    // 图片幻灯
+    case previousPhoto
+    case nextPhoto
+    case cycleInterval
+    case cyclePhotoMode
 
     /// 调节类按钮：盯住可连发步进（触发/冷却都比普通按钮短），
     /// 点头则步进一次。倍速循环切换同属此类。
@@ -25,6 +30,12 @@ enum GazeAction: Equatable {
             return false
         }
     }
+}
+
+/// 注视菜单种类：视频播放 / 图片幻灯，按钮集不同。
+enum GazeMenuKind {
+    case video
+    case photo
 }
 
 struct GazeMenuItem: Identifiable {
@@ -41,11 +52,14 @@ struct GazeMenuItem: Identifiable {
 /// 含新增调节行后总面积仍比旧版小约两成。设置页可调 70%–110%。
 struct GazeMenuLayout {
     let scale: CGFloat
+    var rows: Int = 4
 
     var padding: CGFloat { 10 * scale }
     var spacing: CGFloat { 6 * scale }
     var titleHeight: CGFloat { 18 * scale }
-    var rowHeights: [CGFloat] { [46, 44, 40, 40].map { $0 * scale } }
+    var rowHeights: [CGFloat] {
+        Array([46, 44, 40, 40].prefix(max(rows, 1))).map { $0 * scale }
+    }
 
     func panelWidth(eyeWidth: CGFloat) -> CGFloat {
         // 面板收在注视舒适区：默认缩放下边缘按钮约 ±20° 转头可达，
@@ -83,9 +97,15 @@ final class GazeController: ObservableObject {
     @Published var rate: Double = 1
     /// 菜单缩放（0.7–1.1，默认 0.88），设置页滑杆持久化。
     @Published var menuScale: Double = 0.88
+    /// 菜单种类：视频 / 图片幻灯。
+    @Published var menuKind: GazeMenuKind = .video
+    /// 幻灯间隔（秒）与图片模式名，图片菜单按钮显示用。
+    @Published var intervalSeconds: Double = 5
+    @Published var photoModeTitle: String = "普通"
 
     var layout: GazeMenuLayout {
-        GazeMenuLayout(scale: CGFloat(min(max(menuScale, 0.7), 1.1)))
+        GazeMenuLayout(scale: CGFloat(min(max(menuScale, 0.7), 1.1)),
+                       rows: items.count)
     }
 
     var onAction: ((GazeAction) -> Void)?
@@ -140,9 +160,47 @@ final class GazeController: ObservableObject {
         action.isAdjust ? 0.5 : 1.0
     }
 
-    // MARK: - 菜单布局（四行：播放控制 / 音量亮度 / 场景 / 倍速与收尾）
+    // MARK: - 菜单布局（视频四行 / 图片四行）
 
     var items: [[GazeMenuItem]] {
+        menuKind == .photo ? photoItems : videoItems
+    }
+
+    private var photoItems: [[GazeMenuItem]] {
+        let brightnessPercent = Int((brightness * 100).rounded())
+        let intervalLabel = "\(Int(intervalSeconds.rounded()))秒"
+        return [
+            [
+                GazeMenuItem(action: .previousPhoto, title: "上一张",
+                             systemImage: "backward.fill"),
+                GazeMenuItem(action: .playPause,
+                             title: isPlaying ? "暂停" : "幻灯播放",
+                             systemImage: isPlaying ? "pause.fill" : "play.fill"),
+                GazeMenuItem(action: .nextPhoto, title: "下一张",
+                             systemImage: "forward.fill"),
+                GazeMenuItem(action: .exit, title: "退出", systemImage: "xmark.circle.fill"),
+            ],
+            [
+                GazeMenuItem(action: .brightnessDown,
+                             title: "亮度 \(brightnessPercent)%", detail: "−"),
+                GazeMenuItem(action: .brightnessUp,
+                             title: "亮度 \(brightnessPercent)%", detail: "+"),
+                GazeMenuItem(action: .cycleInterval, title: "间隔 \(intervalLabel)",
+                             systemImage: "timer"),
+                GazeMenuItem(action: .cyclePhotoMode, title: photoModeTitle,
+                             systemImage: "view.3d"),
+            ],
+            VirtualScene.allCases.map {
+                GazeMenuItem(action: .scene($0), title: $0.title, systemImage: $0.systemImage)
+            },
+            [
+                GazeMenuItem(action: .recenter, title: "回正视角", systemImage: "scope"),
+                GazeMenuItem(action: .close, title: "关闭菜单", systemImage: "eye.slash.fill"),
+            ],
+        ]
+    }
+
+    private var videoItems: [[GazeMenuItem]] {
         let volumePercent = Int((volume * 100).rounded())
         let brightnessPercent = Int((brightness * 100).rounded())
         let rateLabel = rate == 1.0 ? "1.0x" : String(format: "%.2gx", rate)

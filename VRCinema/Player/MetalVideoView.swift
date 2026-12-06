@@ -56,15 +56,47 @@ struct RenderUniforms {
     var convert3D: Int32 = 0
     var depthReady: Int32 = 0
     var pad2: Int32 = 0
+    /// 图片幻灯过渡：x 淡入进度 y Ken Burns 缩放 zw 平移偏移。
+    var transition: SIMD4<Float> = SIMD4<Float>(1, 1, 0, 0)
+    /// x 上一张图宽高比；其余保留。
+    var extra: SIMD4<Float> = SIMD4<Float>(16.0 / 9.0, 0, 0, 0)
+}
+
+/// 一帧的渲染输入：当前帧 + 幻灯淡入的上一帧与过渡参数。
+struct FrameSnapshot {
+    var current: CVPixelBuffer?
+    var previous: CVPixelBuffer?
+    var fade: Float = 1
+    var kenBurnsZoom: Float = 1
+    var kenBurnsOffset: SIMD2<Float> = .zero
+    var previousAspect: Float = 16.0 / 9.0
+}
+
+/// 帧源抽象：视频引擎与图片幻灯引擎共用同一 Metal 渲染管线
+/// （五种 VR 模式 / 转3D / 虚拟巨幕 / 眼镜分屏 / 陀螺仪）。
+@MainActor
+protocol FrameProviding: AnyObject {
+    func frameSnapshot() -> FrameSnapshot
+    var frameSize: CGSize { get }
+    /// 静图源：同一帧不重复做深度推理，换图时重置深度。
+    var isStaticImage: Bool { get }
+}
+
+extension PlayerEngine: FrameProviding {
+    func frameSnapshot() -> FrameSnapshot {
+        FrameSnapshot(current: currentPixelBuffer())
+    }
+    var frameSize: CGSize { videoSize }
+    var isStaticImage: Bool { false }
 }
 
 struct MetalVideoView: UIViewRepresentable {
-    let engine: PlayerEngine
+    let source: FrameProviding
     let renderState: RenderState
     let motion: MotionManager
 
     func makeCoordinator() -> Renderer {
-        Renderer(engine: engine, renderState: renderState, motion: motion)
+        Renderer(source: source, renderState: renderState, motion: motion)
     }
 
     func makeUIView(context: Context) -> MTKView {
@@ -86,7 +118,7 @@ struct MetalVideoView: UIViewRepresentable {
 @MainActor
 final class Renderer: NSObject, MTKViewDelegate {
     let device: MTLDevice?
-    private let engine: PlayerEngine
+    private let source: FrameProviding
     private let renderState: RenderState
     private let motion: MotionManager
     private var commandQueue: MTLCommandQueue?
@@ -98,9 +130,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var depthEstimator: DepthEstimator?
     private var ambientRGB = SIMD3<Float>(0.25, 0.28, 0.35)
     private var ambientIntensity: Float = 0.35
+    /// 静图转3D：已提交深度推理的帧指针，同一张图只推理一次。
+    private var lastDepthBuffer: UnsafeMutableRawPointer?
+    private var lastResetBuffer: UnsafeMutableRawPointer?
 
-    init(engine: PlayerEngine, renderState: RenderState, motion: MotionManager) {
-        self.engine = engine
+    init(source: FrameProviding, renderState: RenderState, motion: MotionManager) {
+        self.source = source
         self.renderState = renderState
         self.motion = motion
         self.device = MTLCreateSystemDefaultDevice()
@@ -137,9 +172,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         else { return }
 
         frameCounter += 1
-        let pixelBuffer = engine.currentPixelBuffer()
+        let snapshot = source.frameSnapshot()
+        let pixelBuffer = snapshot.current
         if let pixelBuffer, let texture = currentFrameTexture(pixelBuffer: pixelBuffer) {
             lastTexture = texture
+        }
+        var previousTexture: MTLTexture?
+        if snapshot.fade < 0.999, let previous = snapshot.previous {
+            previousTexture = currentFrameTexture(pixelBuffer: previous)
         }
         if (renderState.mode == .normal || renderState.mode == .convert3D),
            renderState.scene != .black,
@@ -148,10 +188,28 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         // 转3D：仅该模式喂帧做深度估计（内部限频/后台队列）；
         // 切走即释放模型，零开销。两条解码路径统一 BGRA 帧都适用。
+        // 静图（图片幻灯）同一张只推理一次，换图先重置深度再推理。
         let convert3D = renderState.mode == .convert3D
         depthEstimator?.setEnabled(convert3D)
         if convert3D, let pixelBuffer {
-            depthEstimator?.submit(pixelBuffer: pixelBuffer)
+            if source.isStaticImage {
+                let pointer = Unmanaged.passUnretained(pixelBuffer).toOpaque()
+                if pointer != lastDepthBuffer {
+                    if pointer != lastResetBuffer {
+                        lastResetBuffer = pointer
+                        depthEstimator?.resetDepth()
+                    }
+                    // 推理忙时未受理就下一帧重试，受理后同一张不再推理
+                    if depthEstimator?.submit(pixelBuffer: pixelBuffer) == true {
+                        lastDepthBuffer = pointer
+                    }
+                }
+            } else {
+                depthEstimator?.submit(pixelBuffer: pixelBuffer)
+            }
+        } else if !convert3D {
+            lastDepthBuffer = nil
+            lastResetBuffer = nil
         }
         let texture = lastTexture ?? blackTexture
 
@@ -164,7 +222,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         uniforms.ipd = Float(renderState.ipd)
         uniforms.scale = Float(renderState.scale)
         uniforms.yOffset = Float(renderState.yOffset)
-        let videoSize = engine.videoSize
+        let videoSize = source.frameSize
         if videoSize.width > 0, videoSize.height > 0 {
             uniforms.videoAspect = Float(videoSize.width / videoSize.height)
         }
@@ -183,6 +241,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         uniforms.stereoStrength = Float(min(max(renderState.stereoStrength, 0), 2))
         uniforms.convert3D = convert3D ? 1 : 0
         uniforms.depthReady = (depthEstimator?.isReady ?? false) ? 1 : 0
+        uniforms.transition = SIMD4<Float>(snapshot.fade, snapshot.kenBurnsZoom,
+                                           snapshot.kenBurnsOffset.x,
+                                           snapshot.kenBurnsOffset.y)
+        uniforms.extra = SIMD4<Float>(snapshot.previousAspect, 0, 0, 0)
 
         encoder.setRenderPipelineState(pipeline)
         if let texture {
@@ -191,6 +253,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         // 深度纹理（index 1）；未就绪时绑黑纹理，shader 按 depthReady 跳过
         encoder.setFragmentTexture(depthEstimator?.currentTexture() ?? blackTexture,
                                    index: 1)
+        // 幻灯淡入的上一张图（index 2）；无过渡时绑黑纹理，fade=1 不采样
+        encoder.setFragmentTexture(previousTexture ?? blackTexture, index: 2)
         withUnsafeBytes(of: &uniforms) { bytes in
             if let base = bytes.baseAddress {
                 encoder.setFragmentBytes(base, length: bytes.count, index: 0)

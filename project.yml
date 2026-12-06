@@ -14,8 +14,8 @@ targets:
       path: VRCinema/Resources/Info.plist
       properties:
         CFBundleDisplayName: VRCinema
-        CFBundleShortVersionString: "0.6.1"
-        CFBundleVersion: "7"
+        CFBundleShortVersionString: "0.7.0"
+        CFBundleVersion: "8"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
@@ -24,7 +24,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIRequiresFullScreen: true
         ITSAppUsesNonExemptEncryption: false
-        NSPhotoLibraryUsageDescription: VR影院需要访问相册来列出和播放你的视频。
+        NSPhotoLibraryUsageDescription: VR影院需要访问相册来列出和播放你的视频与图片。
         NSLocalNetworkUsageDescription: VR影院需要访问本地网络来播放局域网设备（如 NAS、盒子）上的视频。
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
@@ -32,8 +32,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.altanyuan.vrcinema
-        MARKETING_VERSION: "0.6.1"
-        CURRENT_PROJECT_VERSION: "7"
+        MARKETING_VERSION: "0.7.0"
+        CURRENT_PROJECT_VERSION: "8"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

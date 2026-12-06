@@ -51,6 +51,14 @@ final class LibraryStore: ObservableObject {
     @Published var gazeMenuScale: Double {
         didSet { UserDefaults.standard.set(gazeMenuScale, forKey: "gazeMenuScale") }
     }
+    /// 图片幻灯自动播放间隔（秒），档位 3/5/10/15/30，默认 5。
+    @Published var slideshowInterval: Double {
+        didSet { UserDefaults.standard.set(slideshowInterval, forKey: "slideshowInterval") }
+    }
+    /// 幻灯 Ken Burns 缓慢缩放平移，默认开（仅自动播放时动，暂停静止）。
+    @Published var kenBurnsOn: Bool {
+        didSet { UserDefaults.standard.set(kenBurnsOn, forKey: "kenBurnsOn") }
+    }
     /// 盒子服务器地址（host:port），服务器页拉视频列表用。
     @Published var serverAddress: String {
         didSet { UserDefaults.standard.set(serverAddress, forKey: "serverAddress") }
@@ -79,6 +87,8 @@ final class LibraryStore: ObservableObject {
         gazeSelectionOn = defaults.object(forKey: "gazeSelectionOn") as? Bool ?? true
         nodConfirmOn = defaults.object(forKey: "nodConfirmOn") as? Bool ?? true
         gazeMenuScale = defaults.object(forKey: "gazeMenuScale") as? Double ?? 0.88
+        slideshowInterval = defaults.object(forKey: "slideshowInterval") as? Double ?? 5
+        kenBurnsOn = defaults.object(forKey: "kenBurnsOn") as? Bool ?? true
         serverAddress = defaults.string(forKey: "serverAddress") ?? "192.168.1.12:18081"
         serverDefaultPath = defaults.string(forKey: "serverDefaultPath") ?? "DATA/Downloads"
         load()
@@ -92,6 +102,12 @@ final class LibraryStore: ObservableObject {
 
     static var videosDirectory: URL {
         let url = documentsURL.appendingPathComponent("Videos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    static var picturesDirectory: URL {
+        let url = documentsURL.appendingPathComponent("Pictures", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -245,6 +261,59 @@ final class LibraryStore: ObservableObject {
         save()
     }
 
+    // MARK: - 沙盒导入图片（幻灯）
+
+    func sandboxImages() -> [PhotoItem] {
+        let dir = Self.picturesDirectory
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let images = files.filter {
+            MediaFormats.isSupportedImage(extension: $0.pathExtension)
+        }
+        let sorted = images.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a > b
+        }
+        return sorted.map {
+            PhotoItem(source: .sandbox(filename: $0.lastPathComponent),
+                      title: $0.deletingPathExtension().lastPathComponent,
+                      pixelSize: nil)
+        }
+    }
+
+    /// 从文件选择器导入图片到沙盒 Pictures 目录。
+    func importImageFile(from url: URL) throws -> PhotoItem {
+        let ext = url.pathExtension.lowercased()
+        guard MediaFormats.isSupportedImage(extension: ext) else {
+            throw NSError(domain: "VRCinema", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "暂不支持 .\(ext) 图片格式。支持 JPG / PNG / HEIC / WebP。"
+            ])
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        var destination = Self.picturesDirectory.appendingPathComponent(url.lastPathComponent)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            let base = url.deletingPathExtension().lastPathComponent
+            var counter = 1
+            repeat {
+                destination = Self.picturesDirectory
+                    .appendingPathComponent("\(base)-\(counter).\(ext)")
+                counter += 1
+            } while FileManager.default.fileExists(atPath: destination.path)
+        }
+        try FileManager.default.copyItem(at: url, to: destination)
+        return PhotoItem(source: .sandbox(filename: destination.lastPathComponent),
+                         title: destination.deletingPathExtension().lastPathComponent,
+                         pixelSize: nil)
+    }
+
+    func deleteSandboxImage(filename: String) {
+        let url = Self.picturesDirectory.appendingPathComponent(filename)
+        try? FileManager.default.removeItem(at: url)
+    }
+
     // MARK: - 缓存
 
     func cacheSizeBytes() -> Int64 {
@@ -277,9 +346,11 @@ final class LibraryStore: ObservableObject {
     func importedSizeBytes() -> Int64 {
         var total: Int64 = 0
         let fm = FileManager.default
-        if let enumerator = fm.enumerator(at: Self.videosDirectory, includingPropertiesForKeys: [.fileSizeKey]) {
-            for case let file as URL in enumerator {
-                total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        for dir in [Self.videosDirectory, Self.picturesDirectory] {
+            if let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
+                for case let file as URL in enumerator {
+                    total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                }
             }
         }
         return total

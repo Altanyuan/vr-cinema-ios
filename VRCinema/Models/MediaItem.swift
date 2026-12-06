@@ -25,6 +25,16 @@ enum DisplayMode: Int, Codable, CaseIterable, Identifiable {
 
     var isPano: Bool { self == .pano180 || self == .pano360 }
 
+    /// 图片幻灯可用的模式（普通巨幕 / 180° / 360° / 转3D）。
+    static var photoModes: [DisplayMode] { [.normal, .pano180, .pano360, .convert3D] }
+
+    /// 图片默认模式：宽高比约 2:1（1.85–2.2）视为等距柱状全景照片，
+    /// 默认 360° 看；其余普通巨幕。用户手动切换后以手动为准。
+    static func suggestedForPhoto(aspect: Double) -> DisplayMode {
+        if aspect >= 1.85 && aspect <= 2.2 { return .pano360 }
+        return .normal
+    }
+
     /// 按宽高比猜测默认模式（无保存偏好、设置选「自动」时用）。
     static func suggested(forAspect aspect: Double) -> DisplayMode {
         if aspect >= 1.9 { return .pano360 }
@@ -87,6 +97,37 @@ struct MediaItem: Identifiable, Codable, Hashable {
         case .sandbox: return "已导入"
         case .remote: return "在线链接"
         }
+    }
+}
+
+/// 一个可查看的图片条目，来源分相册 / 沙盒导入（图片幻灯上巨幕）。
+struct PhotoItem: Identifiable, Hashable {
+    enum Source: Hashable {
+        case photo(localIdentifier: String)
+        case sandbox(filename: String)
+    }
+
+    var source: Source
+    var title: String
+    /// 原始像素尺寸（相册资产自带；沙盒导入未知时为 nil，加载后补）。
+    var pixelSize: CGSize?
+
+    var id: String {
+        switch source {
+        case .photo(let identifier): return "photo-img:\(identifier)"
+        case .sandbox(let filename): return "sandbox-img:\(filename)"
+        }
+    }
+
+    var aspect: Double? {
+        guard let pixelSize, pixelSize.width > 0, pixelSize.height > 0 else { return nil }
+        return Double(pixelSize.width / pixelSize.height)
+    }
+
+    /// 宽高比约 2:1 视为全景照片（网格角标用）。
+    var isPanorama: Bool {
+        guard let aspect else { return false }
+        return aspect >= 1.85 && aspect <= 2.2
     }
 }
 
@@ -169,9 +210,15 @@ enum MediaFormats {
     ]
     static var allVideo: Set<String> { avFoundation.union(ffmpeg) }
     static let subtitles: Set<String> = ["srt", "ass", "ssa", "vtt"]
+    /// 图片幻灯支持的格式（ImageIO 解码，含 HEIC / WebP）。
+    static let images: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "webp"]
 
     static func isSupportedVideo(extension ext: String) -> Bool {
         allVideo.contains(ext.lowercased())
+    }
+
+    static func isSupportedImage(extension ext: String) -> Bool {
+        images.contains(ext.lowercased())
     }
 }
 
