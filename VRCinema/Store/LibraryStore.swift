@@ -91,10 +91,40 @@ final class LibraryStore: ObservableObject {
         kenBurnsOn = defaults.object(forKey: "kenBurnsOn") as? Bool ?? true
         serverAddress = defaults.string(forKey: "serverAddress") ?? "192.168.1.12:18081"
         serverDefaultPath = defaults.string(forKey: "serverDefaultPath") ?? "DATA/Downloads"
+        migrateVirtualSceneLayoutIfNeeded(defaults)
         load()
     }
 
-    // MARK: - 每场景巨幕尺寸（按场景持久化，缺省用对齐默认值）
+    /// v0.9.0 巨幕构图默认值升级：旧版播放页一打开就会把当时
+    /// 默认值写回 UserDefaults，若不迁移，新默认值永远不生效。
+    /// 只迁移「仍等于 v0.8.x 旧默认」的场景；用户真正微调过的
+    /// 大小/距离（与旧默认不同）原样保留，不覆盖个人偏好。
+    private func migrateVirtualSceneLayoutIfNeeded(_ defaults: UserDefaults) {
+        let versionKey = "virtualSceneLayoutVersion"
+        guard defaults.integer(forKey: versionKey) < 2 else { return }
+        let oldDefaults: [(VirtualScene, Double, Double)] = [
+            (.cinema, 4.0, 4.4),
+            (.livingRoom, 3.2, 3.6),
+            (.outdoor, 5.2, 5.0),
+        ]
+        for (scene, oldSize, oldDistance) in oldDefaults {
+            let sizeKey = "virtualScreenSize.\(scene.rawValue)"
+            let distanceKey = "virtualScreenDistance.\(scene.rawValue)"
+            let storedSize = defaults.object(forKey: sizeKey) as? Double
+                ?? oldSize
+            let storedDistance = defaults.object(forKey: distanceKey) as? Double
+                ?? oldDistance
+            if abs(storedSize - oldSize) < 0.001,
+               abs(storedDistance - oldDistance) < 0.001 {
+                defaults.set(scene.defaultScreenSize, forKey: sizeKey)
+                defaults.set(scene.defaultScreenDistance,
+                             forKey: distanceKey)
+            }
+        }
+        defaults.set(2, forKey: versionKey)
+    }
+
+    // MARK: - 每场景巨幕尺寸（按场景持久化，缺省用构图默认值）
 
     func screenSize(for scene: VirtualScene) -> Double {
         let key = "virtualScreenSize.\(scene.rawValue)"

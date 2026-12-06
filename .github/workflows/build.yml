@@ -92,15 +92,15 @@ jobs:
           name: VRCinema-ipa
           path: VRCinema.ipa
 
-      - name: Publish to Release (v0.8.1)
+      - name: Publish to Release (v0.9.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v0.8.1 >/dev/null 2>&1; then
-            gh release upload v0.8.1 VRCinema.ipa --clobber
+          if gh release view v0.9.0 >/dev/null 2>&1; then
+            gh release upload v0.9.0 VRCinema.ipa --clobber
           else
-            gh release create v0.8.1 VRCinema.ipa \
-              --title "VR影院 v0.8.1（巨幕对齐修复）" \
-              --notes "v0.8.1 巨幕对齐修复：修复影院场景视频没放到银幕上（竖屏容器 letterbox 横屏视频按容器比例建巨幕成竖条黑矩形）——宽高比改以实际帧缓冲为准，自动检测并裁掉烧录黑边，巨幕按画面比例生成只留细边框；三场景巨幕默认落位对齐真实环境（影院 4.0m/4.4m 完整盖住照片原银幕、客厅对准壁炉上方、户外落地平线上方），大小/距离按场景独立记忆，重置画面回对齐默认值。含真实环境巨幕、图片幻灯、转3D、注视操控、M2 全格式与 M4 网页嗅探。未签名 IPA，下载后用 SideStore/AltStore 自签安装（见 README）。" \
+            gh release create v0.9.0 VRCinema.ipa \
+              --title "VR影院 v0.9.0（巨幕场景视觉优化）" \
+              --notes "v0.9.0 巨幕场景视觉优化：屏幕融入真实环境——细深灰幕框替代厚黑边，影院补遮幅幕布/幔帘/舞台口、客厅补墙面投影阴影与回音壁、户外补支架，巨幕弧度更平；默认构图按坐姿放大（影院 4.4m/4.3m、客厅 3.4m/3.5m、户外 5.3m/4.9m，中心只比水平视线高约 3–5°，旧默认值自动迁移、个人微调保留）；环境空间明暗分级（影院压天花与红座椅并轻微虚化前排、客厅托起上半部房间保留壁炉暖光），银幕光向幕布附近/舞台/前排柔和漫射。保留双眼真立体渲染、播放与注视操控。未签名 IPA，下载后用 SideStore/AltStore 自签安装（见 README）。" \
               --prerelease
           fi
