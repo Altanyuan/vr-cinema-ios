@@ -14,8 +14,8 @@ targets:
       path: VRCinema/Resources/Info.plist
       properties:
         CFBundleDisplayName: VRCinema
-        CFBundleShortVersionString: "0.7.0"
-        CFBundleVersion: "8"
+        CFBundleShortVersionString: "0.8.0"
+        CFBundleVersion: "9"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
@@ -32,8 +32,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.altanyuan.vrcinema
-        MARKETING_VERSION: "0.7.0"
-        CURRENT_PROJECT_VERSION: "8"
+        MARKETING_VERSION: "0.8.0"
+        CURRENT_PROJECT_VERSION: "9"
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

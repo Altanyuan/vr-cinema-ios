@@ -51,7 +51,8 @@ struct RenderUniforms {
     var distortion: Int32 = 1
     var landscapeFlip: Int32 = 0
     var scene: Int32 = 0
-    var pad: Int32 = 0
+    /// 真实环境照片淡入进度（0=程序化兜底，1=照片 skybox）。
+    var environmentFade: Float = 0
     var stereoStrength: Float = 1
     var convert3D: Int32 = 0
     var depthReady: Int32 = 0
@@ -88,6 +89,75 @@ extension PlayerEngine: FrameProviding {
     }
     var frameSize: CGSize { videoSize }
     var isStaticImage: Bool { false }
+}
+
+/// 真实 360° 环境照片纹理（Poly Haven CC0，CI 下载后随 App 打包）。
+/// 只保留当前场景一张 6144×3072 纹理（含 mip 约 100MB），切场景时
+/// 异步加载新图、期间 shader 继续用程序化场景兜底，加载完成再淡入；
+/// 加载失败则本会话内保持程序化场景，不逐帧重试。
+@MainActor
+final class EnvironmentTextureStore {
+    static let shared = EnvironmentTextureStore()
+
+    private var currentScene: VirtualScene?
+    private var currentTexture: MTLTexture?
+    private var loadingScene: VirtualScene?
+    private var failedScenes: Set<VirtualScene> = []
+    private var loadedAt: Date?
+
+    private init() {}
+
+    func texture(for scene: VirtualScene,
+                 device: MTLDevice) -> (texture: MTLTexture?, fade: Float) {
+        guard scene != .black else { return (nil, 0) }
+        if currentScene == scene, let currentTexture {
+            let elapsed = loadedAt.map { Date().timeIntervalSince($0) } ?? 1
+            let fade = Float(min(max(elapsed / 0.35, 0), 1))
+            return (currentTexture, fade)
+        }
+        if loadingScene != scene, !failedScenes.contains(scene) {
+            startLoading(scene, device: device)
+        }
+        return (nil, 0)
+    }
+
+    private func startLoading(_ scene: VirtualScene, device: MTLDevice) {
+        loadingScene = scene
+        currentScene = nil
+        currentTexture = nil
+        loadedAt = nil
+        let resource: String
+        switch scene {
+        case .cinema: resource = "env-cinema"
+        case .livingRoom: resource = "env-living-room"
+        case .outdoor: resource = "env-outdoor"
+        case .black: resource = ""
+        }
+        guard let url = Bundle.main.url(forResource: resource,
+                                        withExtension: "jpg") else {
+            loadingScene = nil
+            failedScenes.insert(scene)
+            return
+        }
+        let loader = MTKTextureLoader(device: device)
+        let options: [MTKTextureLoader.Option: Any] = [
+            .generateMipmaps: true,
+            .SRGB: false
+        ]
+        loader.newTexture(URL: url, options: options) { [weak self] texture, _ in
+            Task { @MainActor in
+                guard let self, self.loadingScene == scene else { return }
+                self.loadingScene = nil
+                if let texture {
+                    self.currentScene = scene
+                    self.currentTexture = texture
+                    self.loadedAt = Date()
+                } else {
+                    self.failedScenes.insert(scene)
+                }
+            }
+        }
+    }
 }
 
 struct MetalVideoView: UIViewRepresentable {
@@ -238,6 +308,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         uniforms.distortion = renderState.distortion ? 1 : 0
         uniforms.landscapeFlip = currentLandscapeFlip()
         uniforms.scene = Int32(renderState.scene.rawValue)
+        var environmentTexture: MTLTexture?
+        if (renderState.mode == .normal || renderState.mode == .convert3D),
+           renderState.scene != .black {
+            let environment = EnvironmentTextureStore.shared.texture(
+                for: renderState.scene, device: device)
+            environmentTexture = environment.texture
+            uniforms.environmentFade = environment.fade
+        }
         uniforms.stereoStrength = Float(min(max(renderState.stereoStrength, 0), 2))
         uniforms.convert3D = convert3D ? 1 : 0
         uniforms.depthReady = (depthEstimator?.isReady ?? false) ? 1 : 0
@@ -255,6 +333,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                                    index: 1)
         // 幻灯淡入的上一张图（index 2）；无过渡时绑黑纹理，fade=1 不采样
         encoder.setFragmentTexture(previousTexture ?? blackTexture, index: 2)
+        // 真实环境照片 skybox（index 3）；未加载时绑黑纹理且 fade=0，
+        // shader 走程序化场景兜底，不采样黑纹理。
+        encoder.setFragmentTexture(environmentTexture ?? blackTexture, index: 3)
         withUnsafeBytes(of: &uniforms) { bytes in
             if let base = bytes.baseAddress {
                 encoder.setFragmentBytes(base, length: bytes.count, index: 0)

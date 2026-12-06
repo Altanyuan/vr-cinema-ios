@@ -45,7 +45,7 @@ enum DisplayMode: Int, Codable, CaseIterable, Identifiable {
 
 /// 虚拟巨幕场景，rawValue 与 Metal 着色器中的 scene 一致。
 /// 仅在普通模式生效；纯黑为默认，保持原平面播放行为。
-enum VirtualScene: Int, Codable, CaseIterable, Identifiable {
+enum VirtualScene: Int, Codable, CaseIterable, Identifiable, Hashable {
     case black = 0
     case cinema = 1
     case livingRoom = 2

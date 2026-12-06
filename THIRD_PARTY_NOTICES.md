@@ -38,8 +38,39 @@
 - 论文：Yang et al., *Depth Anything V2*, NeurIPS 2024
   （arXiv:2406.09414）。本项目与模型作者无隶属关系。
 
+## Poly Haven 环境照片（虚拟巨幕场景）
+
+- 用途：影院 / 客厅 / 户外三场景的真实 360° 环境 skybox
+  （等距柱状图），巨幕弧面屏悬浮其前。
+- 许可证：Creative Commons CC0 1.0 Universal（公共领域）。
+  Poly Haven 官方许可证页 https://polyhaven.com/license 明示
+  全部素材 CC0、可任意用途（含商用）、可再分发、无需署名；
+  此处仍列明来源与作者以便溯源。
+- 素材（8K tonemapped JPG，8192×4096，官方直链下载）：
+  - 影院 **Cinema Hall**（Sergej Majboroda）
+    https://polyhaven.com/a/cinema_hall
+    源文件 6,565,150 字节，SHA-256
+    `71c5c57938b31028f1ace9466a507bb180e05c82eaf02e6c2c1967ae3c9637a9`
+  - 客厅 **Fireplace**（Greg Zaal）
+    https://polyhaven.com/a/fireplace
+    源文件 4,528,196 字节，SHA-256
+    `e4eb8633cb6cd9e763d7ed32882567cf83819f960ae1cc0f4bedae6820d7a668`
+  - 户外 **Dikhololo Night**（Greg Zaal）
+    https://polyhaven.com/a/dikhololo_night
+    源文件 9,443,888 字节，SHA-256
+    `731f85f826c34ccfcc991412e8c19e6892a843e90f41e422cccdb10168018eb2`
+- 获取与处理方式：素材文件不入仓。CI 运行
+  `scripts/fetch-environment-assets.sh`，从 Poly Haven 官方
+  直链（dl.polyhaven.org）下载上述文件、逐个校验 SHA-256，
+  再由 `scripts/process-environment-assets.swift` 用系统
+  ImageIO 降采样为 6144×3072、JPEG 质量 0.88 并剥离元数据，
+  以 `env-cinema.jpg` / `env-living-room.jpg` / `env-outdoor.jpg`
+  打进 App（三张合计断言 < 15MiB）。运行时在 shader 中逐场景
+  压暗、降饱和并叠加银幕平均色染色。
+- 本项目与 Poly Haven 无隶属关系。
+
 ## 其他
 
-- 其余代码为本项目原创（MIT，见 LICENSE），仅使用 Apple 系统框架
+- 其余代码为本项目原创（MIT，见 LICENSE），其余仅使用 Apple 系统框架
   （SwiftUI / AVFoundation / Metal / CoreMotion / VideoToolbox /
   CoreML 等）。

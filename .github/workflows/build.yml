@@ -37,6 +37,21 @@ jobs:
       - name: Fetch depth model
         run: bash scripts/fetch-depth-model.sh
 
+      # 虚拟巨幕真实环境照片（Poly Haven CC0）：不入仓，CI 下载 8K
+      # tonemapped JPG、校验 SHA-256、降采样 6144×3072 后打进 App，
+      # 按脚本哈希缓存。
+      - name: Cache environment assets
+        uses: actions/cache@v4
+        with:
+          path: |
+            VRCinema/Resources/env-cinema.jpg
+            VRCinema/Resources/env-living-room.jpg
+            VRCinema/Resources/env-outdoor.jpg
+          key: polyhaven-env-6144-${{ hashFiles('scripts/fetch-environment-assets.sh', 'scripts/process-environment-assets.swift') }}
+
+      - name: Fetch environment assets
+        run: bash scripts/fetch-environment-assets.sh
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -64,6 +79,11 @@ jobs:
           # 转3D 模型必须真的打进 App（编译为 .mlmodelc），缺失直接失败
           test -d Payload/VRCinema.app/DepthAnythingV2SmallF16.mlmodelc
           du -sh Payload/VRCinema.app/DepthAnythingV2SmallF16.mlmodelc
+          # 三张真实环境照片必须真的打进 App，缺失直接失败
+          test -s Payload/VRCinema.app/env-cinema.jpg
+          test -s Payload/VRCinema.app/env-living-room.jpg
+          test -s Payload/VRCinema.app/env-outdoor.jpg
+          ls -lh Payload/VRCinema.app/env-*.jpg
           otool -L Payload/VRCinema.app/VRCinema || true
 
       - name: Upload artifact
@@ -72,15 +92,15 @@ jobs:
           name: VRCinema-ipa
           path: VRCinema.ipa
 
-      - name: Publish to Release (v0.7.0)
+      - name: Publish to Release (v0.8.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v0.7.0 >/dev/null 2>&1; then
-            gh release upload v0.7.0 VRCinema.ipa --clobber
+          if gh release view v0.8.0 >/dev/null 2>&1; then
+            gh release upload v0.8.0 VRCinema.ipa --clobber
           else
-            gh release create v0.7.0 VRCinema.ipa \
-              --title "VR影院 v0.7.0（图片幻灯上巨幕）" \
-              --notes "v0.7.0 图片幻灯上巨幕：媒体库新增「视频 | 图片」切换，相册图片（全部/有限授权）与导入的 JPG/PNG/HEIC/WebP 上虚拟巨幕（纯黑/影院/客厅/户外），眼镜分屏与陀螺仪环视；普通巨幕/180°/360°（约 2:1 全景照片默认 360°）/照片转3D（静图只推理一次深度）；幻灯自动播放间隔 3/5/10/15/30 秒可调、淡入淡出、Ken Burns 可关、预加载下一张；单眼横滑切图，眼镜模式注视菜单切图/调间隔/切模式。另修复眼镜模式注视菜单唤不出：单击可靠唤出（不再被双击 seek 吞掉）、点头唤出、低头阈值降到约 27° 停留 0.5 秒。含转3D、注视操控、虚拟巨幕、M2 全格式与 M4 网页嗅探。未签名 IPA，下载后用 SideStore/AltStore 自签安装（见 README）。" \
+            gh release create v0.8.0 VRCinema.ipa \
+              --title "VR影院 v0.8.0（真实环境巨幕）" \
+              --notes "v0.8.0 真实环境巨幕：影院/客厅/户外三场景由程序化 shader 换成真实 360° 环境照片 skybox（Poly Haven CC0：Cinema Hall 真实影厅、Fireplace 夜间壁炉客厅、Dikhololo Night 草原银河，6144×3072 随 App 打包、离线可用），巨幕落位对准原银幕/壁炉上方/地平线，逐场景压暗降饱和不抢视频；融合处理含银幕平均色染色、双层光晕、接触阴影、边框描边与环境暗角，纹理加载期间程序化场景兜底并淡入。巨幕大小/距离滑杆、场景持久化、注视菜单切场景、照片幻灯共用场景照常，纯黑模式不变。含图片幻灯、转3D、注视操控、M2 全格式与 M4 网页嗅探。未签名 IPA，下载后用 SideStore/AltStore 自签安装（见 README）。" \
               --prerelease
           fi

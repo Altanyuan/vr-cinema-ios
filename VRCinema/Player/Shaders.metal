@@ -19,7 +19,7 @@ struct Uniforms {
     int distortion;       // 桶形畸变预校正开关
     int landscapeFlip;    // 0 手机顶部朝左 1 手机顶部朝右
     int scene;            // 0 纯黑 1 影院 2 客厅 3 户外
-    int pad;
+    float environmentFade; // 真实环境照片淡入进度 0–1（0=程序化兜底）
     float stereoStrength; // 转3D 立体强度 0–2，默认 1
     int convert3D;        // 1 转3D 模式（mode 5）
     int depthReady;       // 1 深度图已就绪
@@ -735,6 +735,51 @@ static EnvHit sceneEnvironment(float3 origin, float3 dir,
     return outdoorEnvironment(origin, dir, u, metrics);
 }
 
+/// 真实 360° 环境照片 skybox（Poly Haven CC0 等距柱状图）。
+/// 每场景的 centerU 把照片里最适合落巨幕的方向转到正前方：
+/// 影院对准原银幕中心（巨幕默认尺寸完整遮住原银幕），客厅对准
+/// 壁炉烟囱（巨幕像投影幕挂在壁炉上方、火光留在幕下），户外
+/// 对准银河与地平线余晖之间。照片在无穷远、无视差，巨幕仍是
+/// 空间中的弧面屏、双眼真视差不变。曝光/饱和度逐场景压暗，
+/// 不抢视频；再叠一层随银幕平均色的淡淡染色，让环境像被
+/// 银幕光照亮。
+static float3 photoEnvironment(float3 dir, texture2d<float> envTex,
+                               constant Uniforms &u, ScreenMetrics metrics) {
+    float centerU = 0.54;
+    float exposure = 0.74;
+    float saturation = 0.92;
+    float3 tint = float3(0.94, 0.98, 1.06);
+    if (u.scene == 1) {          // Cinema Hall：真实影厅、红座椅、原银幕
+        centerU = 0.7547;
+        exposure = 0.58;
+        saturation = 0.84;
+        tint = float3(0.94, 0.97, 1.03);
+    } else if (u.scene == 2) {   // Fireplace：夜间客厅、沙发与壁炉火光
+        centerU = 0.575;
+        exposure = 0.68;
+        saturation = 0.78;
+        tint = float3(0.95, 0.98, 1.04);
+    }
+    float lon = atan2(dir.x, -dir.z);
+    float lat = asin(clamp(dir.y, -1.0, 1.0));
+    float2 uv = float2(centerU + lon / (2.0 * M_PI_F), 0.5 - lat / M_PI_F);
+    constexpr sampler envSampler(s_address::repeat,
+                                 t_address::clamp_to_edge,
+                                 mag_filter::linear,
+                                 min_filter::linear,
+                                 mip_filter::linear);
+    float3 color = envTex.sample(envSampler, uv).rgb;
+    float luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color = mix(float3(luminance), color, saturation);
+    color *= exposure * tint;
+    // 银幕平均色染色：越朝向巨幕越明显，转头看别处自动变淡
+    float3 screenDir = normalize(float3(0.0, metrics.centerY, -metrics.dist));
+    float facing = pow(max(dot(dir, screenDir), 0.0), 3.0);
+    color += u.ambientColor.rgb * u.ambientColor.w
+        * (0.016 + 0.070 * facing);
+    return color;
+}
+
 // MARK: - 转3D 深度 warp
 
 /// DIBR 式双眼反向水平偏移：近处（深度图亮）在左眼右移、右眼左移，
@@ -799,6 +844,7 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
                              texture2d<float> tex [[texture(0)]],
                              texture2d<float> depthTex [[texture(1)]],
                              texture2d<float> prevTex [[texture(2)]],
+                             texture2d<float> envTex [[texture(3)]],
                              constant Uniforms &u [[buffer(0)]]) {
     float2 uv = in.uv;
 
@@ -836,7 +882,27 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         }
 
         ScreenMetrics metrics = makeScreenMetrics(u);
-        EnvHit env = sceneEnvironment(origin, dir, u, metrics);
+        // 真实环境照片优先；纹理未加载/加载失败时程序化场景兜底，
+        // 加载完成后 0.35 秒淡入，避免硬切。照片在无穷远（t 极大），
+        // 巨幕永远在环境之前；程序化前景层随淡入同步退场。
+        EnvHit env;
+        float envFade = clamp(u.environmentFade, 0.0, 1.0);
+        if (envFade >= 0.999) {
+            env = makeEnvHit(photoEnvironment(dir, envTex, u, metrics), 1e5);
+        } else {
+            env = sceneEnvironment(origin, dir, u, metrics);
+            if (envFade > 0.0) {
+                env.color = mix(env.color,
+                                photoEnvironment(dir, envTex, u, metrics),
+                                envFade);
+                env.t = mix(env.t, 1e5, envFade);
+                env.overlayAlpha *= 1.0 - envFade;
+            }
+        }
+        // 环境暗角：只压环境、不动视频，视线自然收向巨幕
+        float vignette = 1.0 - 0.20 * smoothstep(0.45, 1.35,
+                                                 length(p * float2(0.78, 1.0)));
+        env.color *= vignette;
         ScreenHit screen = intersectScreen(origin, dir, metrics);
         float3 ambient = u.ambientColor.rgb * u.ambientColor.w;
 
@@ -850,25 +916,35 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
                 sampleUV = kenBurnsUV(sampleUV, u);
                 sampleUV = stereoWarpUV(sampleUV, eye, depthTex, u);
                 color = sampleFrame(tex, prevTex, sampleUV, u);
-                // 银幕轻微反光，不改变视频本身观感
+                // 银幕轻微反光 + 边缘内阴影/环境光描边，让画面像在
+                // 真实幕布上发光，而不是贴纸；不改变视频主体观感。
                 float sheen = smoothstep(0.15, 1.0, screen.q.y)
                     * (1.0 - abs(screen.q.x) * 0.35);
-                color += float3(0.030, 0.034, 0.040) * sheen;
+                color += float3(0.020, 0.023, 0.028) * sheen;
+                float edge = min(1.0 - abs(screen.q.x),
+                                 1.0 - abs(screen.q.y));
+                color *= 0.94 + 0.06 * smoothstep(0.0, 0.035, edge);
+                color += ambient * exp(-max(edge, 0.0) * 28.0) * 0.045;
             } else {
-                // 巨幕边框与环境光描边
-                color = float3(0.018, 0.018, 0.022);
-                float rim = exp(-abs(screen.bezelDist) * 42.0);
-                color += ambient * rim * 0.35;
-                if (screen.q.y > 1.0) color += float3(0.035, 0.032, 0.030);
+                // 巨幕边框：内沿吃银幕光、外沿留一道暗边与环境分开
+                color = float3(0.012, 0.012, 0.016);
+                float innerRim = exp(-abs(screen.bezelDist) * 55.0);
+                float outerRim = exp(-abs(screen.bezelDist - 0.055) * 70.0);
+                color += ambient * (innerRim * 0.42 + outerRim * 0.10);
+                if (screen.q.y > 1.0) color += float3(0.028, 0.026, 0.024);
             }
         } else {
             chosenT = env.t;
             color = env.color;
-            // 银幕外溢光晕落在场景上
+            // 银幕外溢光晕落在场景上：紧贴边框先压一道接触阴影把
+            // 巨幕“钉”进环境，再叠宽窄两层平均色光晕模拟幕布发光。
             if (screen.glowHit && screen.t < env.t) {
-                float glow = exp(-max(screen.bezelDist, 0.0) * 1.65)
-                    * u.ambientColor.w * 0.42;
-                color += u.ambientColor.rgb * glow;
+                float outside = max(screen.bezelDist, 0.0);
+                color *= 1.0 - exp(-outside * 16.0) * 0.30;
+                float halo = (exp(-outside * 2.0) * 0.30
+                              + exp(-outside * 6.5) * 0.24)
+                    * u.ambientColor.w;
+                color += u.ambientColor.rgb * halo;
             }
         }
 
