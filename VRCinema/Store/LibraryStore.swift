@@ -142,7 +142,7 @@ final class LibraryStore: ObservableObject {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         let videos = files.filter {
-            ["mp4", "mov", "m4v"].contains($0.pathExtension.lowercased())
+            MediaFormats.isSupportedVideo(extension: $0.pathExtension)
         }
         let sorted = videos.sorted {
             let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -158,9 +158,10 @@ final class LibraryStore: ObservableObject {
     /// 从文件选择器导入视频到沙盒，返回条目；不支持的格式抛错给界面提示。
     func importFile(from url: URL) throws -> MediaItem {
         let ext = url.pathExtension.lowercased()
-        guard ["mp4", "mov", "m4v"].contains(ext) else {
+        guard MediaFormats.isSupportedVideo(extension: ext)
+                || MediaFormats.subtitles.contains(ext) else {
             throw NSError(domain: "VRCinema", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "暂不支持 .\(ext) 格式，M1 仅支持 MP4 / MOV（全格式在 M2）"
+                NSLocalizedDescriptionKey: "暂不支持 .\(ext) 格式。支持 MP4/MOV/MKV/AVI/WMV/FLV/RMVB/TS/WebM 等视频与 SRT/ASS 字幕。"
             ])
         }
         let scoped = url.startAccessingSecurityScopedResource()
@@ -177,7 +178,22 @@ final class LibraryStore: ObservableObject {
             } while FileManager.default.fileExists(atPath: destination.path)
         }
         try FileManager.default.copyItem(at: url, to: destination)
-        // 同名 SRT 字幕若在同目录，一并导入（手动选字幕时也走这里的目录）
+        // 同名 SRT/ASS 字幕若在同目录，一并导入，下次播放自动匹配
+        if MediaFormats.isSupportedVideo(extension: ext) {
+            for subtitleExt in ["ass", "srt", "ssa"] {
+                let sibling = url.deletingPathExtension()
+                    .appendingPathExtension(subtitleExt)
+                let scopedSibling = sibling.startAccessingSecurityScopedResource()
+                defer { if scopedSibling { sibling.stopAccessingSecurityScopedResource() } }
+                if FileManager.default.fileExists(atPath: sibling.path) {
+                    let target = destination.deletingPathExtension()
+                        .appendingPathExtension(subtitleExt)
+                    try? FileManager.default.removeItem(at: target)
+                    try? FileManager.default.copyItem(at: sibling, to: target)
+                    break
+                }
+            }
+        }
         return MediaItem(source: .sandbox(filename: destination.lastPathComponent),
                          title: destination.deletingPathExtension().lastPathComponent)
     }
@@ -185,8 +201,11 @@ final class LibraryStore: ObservableObject {
     func deleteSandboxFile(filename: String) {
         let url = Self.videosDirectory.appendingPathComponent(filename)
         try? FileManager.default.removeItem(at: url)
-        let srt = url.deletingPathExtension().appendingPathExtension("srt")
-        try? FileManager.default.removeItem(at: srt)
+        for subtitleExt in ["srt", "ass", "ssa", "vtt"] {
+            let subtitle = url.deletingPathExtension()
+                .appendingPathExtension(subtitleExt)
+            try? FileManager.default.removeItem(at: subtitle)
+        }
         history.removeAll { $0.item.id == "sandbox:\(filename)" }
         save()
     }

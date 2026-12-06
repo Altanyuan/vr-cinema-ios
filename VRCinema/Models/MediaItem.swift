@@ -123,3 +123,70 @@ func formatTime(_ seconds: Double) -> String {
     }
     return String(format: "%02d:%02d", m, s)
 }
+
+/// M2 全格式：扩展名集合与后端选择依据。
+enum MediaFormats {
+    /// 系统 AVFoundation 硬解优先的容器。
+    static let avFoundation: Set<String> = ["mp4", "mov", "m4v", "m3u8"]
+    /// FFmpeg 软解（H.264/HEVC 在 MKV 等容器里走 VideoToolbox 硬解）的容器。
+    static let ffmpeg: Set<String> = [
+        "mkv", "avi", "wmv", "flv", "rmvb", "rm", "ts", "mts", "m2ts",
+        "webm", "mpg", "mpeg", "3gp", "3g2", "ogv", "ogg", "asf",
+        "vob", "f4v", "divx", "xvid", "mp4v", "m4p", "qt", "amv",
+        "mp3", "flac", "wav", "aac", "m4a", "opus", "ape", "wma"
+    ]
+    static var allVideo: Set<String> { avFoundation.union(ffmpeg) }
+    static let subtitles: Set<String> = ["srt", "ass", "ssa", "vtt"]
+
+    static func isSupportedVideo(extension ext: String) -> Bool {
+        allVideo.contains(ext.lowercased())
+    }
+}
+
+extension MediaItem {
+    /// 文件扩展名（小写）。服务器 stream URL 形如 /api/stream?path=DATA/.../x.mkv，
+    /// 扩展名在 query 的 path 参数里，不能只看 URL.pathExtension。
+    var fileExtension: String {
+        switch source {
+        case .sandbox(let filename):
+            return (filename as NSString).pathExtension.lowercased()
+        case .remote(let urlString):
+            guard let url = URL(string: urlString) else { return "" }
+            let pathExt = url.pathExtension.lowercased()
+            if !pathExt.isEmpty { return pathExt }
+            if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let pathParam = components.queryItems?.first(where: { $0.name == "path" })?.value {
+                return (pathParam as NSString).pathExtension.lowercased()
+            }
+            return ""
+        case .photo:
+            return ""
+        }
+    }
+
+    /// 是否应走 FFmpeg 后端（相册与系统格式走 AVFoundation 硬解优先）。
+    var prefersFFmpeg: Bool {
+        if case .photo = source { return false }
+        let ext = fileExtension
+        if ext.isEmpty { return false } // 无扩展名直链先试系统播放器，失败自动兜底 FFmpeg
+        return !MediaFormats.avFoundation.contains(ext)
+    }
+}
+
+/// 一条音轨或字幕轨（播放页切换菜单用）。
+struct MediaTrackInfo: Identifiable, Equatable {
+    /// FFmpeg 为 stream index；AVFoundation 为 media selection option 下标。
+    var id: Int
+    var title: String
+    var language: String?
+    var codec: String
+    var isDefault: Bool
+
+    var displayTitle: String {
+        var parts: [String] = []
+        if !title.isEmpty { parts.append(title) }
+        if let language, !language.isEmpty { parts.append(language) }
+        if !codec.isEmpty { parts.append(codec.uppercased()) }
+        return parts.isEmpty ? "轨道 \(id)" : parts.joined(separator: " · ")
+    }
+}

@@ -3,7 +3,12 @@ import CoreVideo
 import Photos
 import SwiftUI
 
-/// 播放引擎：AVPlayer 硬解 + 视频帧输出给 Metal 渲染。
+/// 播放引擎：双后端。
+/// - AVFoundation：MP4/MOV/m4v/HLS/相册系统硬解，AVPlayerItemVideoOutput 出帧。
+/// - FFmpeg（M2）：MKV/AVI/WMV/FLV/RMVB/TS/WebM 等全格式，H.264/HEVC 走
+///   VideoToolbox 硬解、其余软解，帧统一转 BGRA CVPixelBuffer。
+/// 两条后端都通过 currentPixelBuffer() 给 Metal 渲染器供帧，五种 VR 模式 /
+/// 眼镜分屏 / 陀螺仪共用同一条管线。AVFoundation 播放失败时自动兜底 FFmpeg。
 @MainActor
 final class PlayerEngine: ObservableObject {
     @Published var isPlaying = false
@@ -15,6 +20,17 @@ final class PlayerEngine: ObservableObject {
     @Published var errorMessage: String?
     @Published var videoSize: CGSize = .zero
     @Published var currentIndex: Int = 0
+    /// M2：音轨/内嵌字幕轨与当前选择（播放页菜单）。
+    @Published var audioTracks: [MediaTrackInfo] = []
+    @Published var subtitleTracks: [MediaTrackInfo] = []
+    @Published var selectedAudioID: Int?
+    @Published var selectedSubtitleID: Int?
+    /// FFmpeg 内嵌字幕 cue（随扫描/播放逐步补全）。
+    @Published var embeddedCues: [SubtitleTrack.Cue] = []
+    /// AVFoundation 内嵌字幕当前文字（legible output）。
+    @Published var embeddedSubtitleText: String?
+    @Published var usingFFmpeg = false
+    @Published var toastMessage: String?
 
     let items: [MediaItem]
     private let store: LibraryStore
@@ -24,9 +40,16 @@ final class PlayerEngine: ObservableObject {
     private var statusObservation: NSKeyValueObservation?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var legibleOutput: AVPlayerItemLegibleOutput?
+    private var legibleDelegate: LegibleDelegate?
+    private var ffmpeg: FFmpegBackend?
+    private var ffmpegTimer: Timer?
     private var lastSaveTime: Double = -10
     private var pendingResume: Double?
     private var loadGeneration = 0
+    private var triedFFmpegFallback = false
+    private var currentURLString: String?
+    private var currentIsRemote = false
 
     var currentMediaItem: MediaItem {
         items[min(max(currentIndex, 0), items.count - 1)]
@@ -53,7 +76,8 @@ final class PlayerEngine: ObservableObject {
             queue: .main
         ) { [weak self] time in
             Task { @MainActor in
-                self?.handleTimeUpdate(time.seconds)
+                guard let self, !self.usingFFmpeg else { return }
+                self.handleTimeUpdate(time.seconds)
             }
         }
     }
@@ -67,6 +91,7 @@ final class PlayerEngine: ObservableObject {
     func load(index: Int, autoplay: Bool) {
         guard items.indices.contains(index) else { return }
         saveProgress()
+        teardownBackends()
         currentIndex = index
         loadGeneration += 1
         let generation = loadGeneration
@@ -76,6 +101,15 @@ final class PlayerEngine: ObservableObject {
         duration = 0
         videoSize = .zero
         lastSaveTime = -10
+        triedFFmpegFallback = false
+        audioTracks = []
+        subtitleTracks = []
+        selectedAudioID = nil
+        selectedSubtitleID = nil
+        embeddedCues = []
+        embeddedSubtitleText = nil
+        usingFFmpeg = false
+        currentURLString = nil
 
         let media = items[index]
         if let problem = formatProblem(for: media) {
@@ -100,13 +134,27 @@ final class PlayerEngine: ObservableObject {
                 errorMessage = "文件不存在，可能已被删除。"
                 return
             }
-            attach(item: AVPlayerItem(url: url), generation: generation, autoplay: autoplay)
+            currentURLString = url.path
+            currentIsRemote = false
+            if media.prefersFFmpeg {
+                startFFmpeg(urlString: url.path, isRemote: false,
+                            generation: generation, autoplay: autoplay)
+            } else {
+                attach(item: AVPlayerItem(url: url), generation: generation, autoplay: autoplay)
+            }
         case .remote(let urlString):
             guard let url = URL(string: urlString) else {
                 errorMessage = "链接格式不正确。"
                 return
             }
-            attach(item: AVPlayerItem(url: url), generation: generation, autoplay: autoplay)
+            currentURLString = urlString
+            currentIsRemote = true
+            if media.prefersFFmpeg {
+                startFFmpeg(urlString: urlString, isRemote: true,
+                            generation: generation, autoplay: autoplay)
+            } else {
+                attach(item: AVPlayerItem(url: url), generation: generation, autoplay: autoplay)
+            }
         case .photo(let identifier):
             let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
             guard let asset = assets.firstObject else {
@@ -131,26 +179,90 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func formatProblem(for media: MediaItem) -> String? {
-        let ext: String
-        switch media.source {
-        case .sandbox(let filename):
-            ext = (filename as NSString).pathExtension.lowercased()
-        case .remote(let urlString):
-            ext = (URL(string: urlString)?.pathExtension ?? "").lowercased()
-            if ext.isEmpty || ext == "m3u8" { return nil }
-        case .photo:
-            return nil
-        }
-        if ["mp4", "mov", "m4v"].contains(ext) { return nil }
-        return "暂不支持 .\(ext) 格式，M1 仅支持 MP4 / MOV（MKV 等全格式在 M2）。"
+        if case .photo = media.source { return nil }
+        let ext = media.fileExtension
+        if ext.isEmpty { return nil } // 无扩展名直链交给后端探测
+        if MediaFormats.isSupportedVideo(extension: ext) { return nil }
+        return "暂不支持 .\(ext) 格式。支持 MP4/MOV/MKV/AVI/WMV/FLV/RMVB/TS/WebM 等常见格式。"
     }
+
+    // MARK: - FFmpeg 后端
+
+    private func startFFmpeg(urlString: String, isRemote: Bool,
+                             generation: Int, autoplay: Bool) {
+        usingFFmpeg = true
+        triedFFmpegFallback = true
+        let backend = FFmpegBackend(urlString: urlString, isRemote: isRemote,
+                                    initialPosition: pendingResume ?? 0,
+                                    rate: desiredRate)
+        pendingResume = nil
+        ffmpeg = backend
+        backend.onReady = { [weak self] info in
+            Task { @MainActor in
+                guard let self, self.loadGeneration == generation else { return }
+                self.duration = info.duration
+                self.videoSize = info.videoSize
+                self.audioTracks = info.audioTracks
+                self.subtitleTracks = info.subtitleTracks
+                self.selectedAudioID = info.selectedAudioID
+                self.selectedSubtitleID = info.selectedSubtitleID
+                self.isReady = true
+            }
+        }
+        backend.onError = { [weak self] message in
+            Task { @MainActor in
+                guard let self, self.loadGeneration == generation else { return }
+                self.isReady = false
+                self.isPlaying = false
+                self.errorMessage = message
+            }
+        }
+        backend.onWarning = { [weak self] message in
+            Task { @MainActor in
+                guard let self, self.loadGeneration == generation else { return }
+                self.toastMessage = message
+            }
+        }
+        backend.onCues = { [weak self] cues in
+            Task { @MainActor in
+                guard let self, self.loadGeneration == generation else { return }
+                self.embeddedCues = cues
+            }
+        }
+        isPlaying = autoplay
+        backend.start(autoplay: autoplay)
+        ffmpegTimer?.invalidate()
+        ffmpegTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.usingFFmpeg, let backend = self.ffmpeg else { return }
+                self.handleTimeUpdate(backend.currentTime())
+                if backend.checkEnded() {
+                    self.handlePlaybackEnded()
+                }
+            }
+        }
+    }
+
+    // MARK: - AVFoundation 后端
 
     private func attach(item: AVPlayerItem, generation: Int, autoplay: Bool) {
         if let old = currentItem {
             old.remove(videoOutput)
+            if let legibleOutput { old.remove(legibleOutput) }
         }
         currentItem = item
         item.add(videoOutput)
+        let legible = AVPlayerItemLegibleOutput()
+        let delegate = LegibleDelegate { [weak self] text in
+            Task { @MainActor in
+                guard let self, self.loadGeneration == generation else { return }
+                self.embeddedSubtitleText = text
+            }
+        }
+        legible.setDelegate(delegate, queue: .main)
+        legibleOutput = legible
+        legibleDelegate = delegate
+        item.add(legible)
         player.replaceCurrentItem(with: item)
 
         statusObservation?.invalidate()
@@ -161,16 +273,26 @@ final class PlayerEngine: ObservableObject {
                 case .readyToPlay:
                     self.isReady = true
                     self.refreshDurationAndSize(item: observed, generation: generation)
+                    self.refreshAVTracks(item: observed, generation: generation)
                     if let resume = self.pendingResume {
                         self.pendingResume = nil
                         self.seek(to: resume)
                     }
                     if autoplay { self.play() }
                 case .failed:
-                    self.isReady = false
-                    self.isPlaying = false
-                    let detail = observed.error?.localizedDescription ?? "未知错误"
-                    self.errorMessage = "播放失败：\(detail)"
+                    // 系统播放器打不开（如 MP4 里装 VP9/AC3 之外编码）→ FFmpeg 兜底
+                    if !self.triedFFmpegFallback, let urlString = self.currentURLString {
+                        self.toastMessage = "系统解码失败，切换全格式引擎…"
+                        self.player.pause()
+                        self.startFFmpeg(urlString: urlString,
+                                         isRemote: self.currentIsRemote,
+                                         generation: generation, autoplay: autoplay)
+                    } else {
+                        self.isReady = false
+                        self.isPlaying = false
+                        let detail = observed.error?.localizedDescription ?? "未知错误"
+                        self.errorMessage = "播放失败：\(detail)"
+                    }
                 default:
                     break
                 }
@@ -184,7 +306,8 @@ final class PlayerEngine: ObservableObject {
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.handlePlaybackEnded()
+                guard let self, !self.usingFFmpeg else { return }
+                self.handlePlaybackEnded()
             }
         }
     }
@@ -211,15 +334,96 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    /// AVFoundation 音轨/字幕轨（media selection group）→ 统一轨道模型。
+    private func refreshAVTracks(item: AVPlayerItem, generation: Int) {
+        let asset = item.asset
+        Task { @MainActor in
+            func infos(for characteristic: AVMediaCharacteristic) async -> [MediaTrackInfo] {
+                guard let group = try? await asset.loadMediaSelectionGroup(
+                    forMediaCharacteristic: characteristic) else { return [] }
+                return group.options.enumerated().map { index, option in
+                    MediaTrackInfo(
+                        id: index,
+                        title: option.displayName,
+                        language: option.extendedLanguageTag,
+                        codec: "",
+                        isDefault: group.defaultOption == option)
+                }
+            }
+            let audios = await infos(for: .audible)
+            let subtitles = await infos(for: .legible)
+            guard loadGeneration == generation, !usingFFmpeg else { return }
+            audioTracks = audios
+            subtitleTracks = subtitles
+            if let group = try? await asset.loadMediaSelectionGroup(forMediaCharacteristic: .audible),
+               let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
+                selectedAudioID = group.options.firstIndex(of: selected)
+            }
+            if let group = try? await asset.loadMediaSelectionGroup(forMediaCharacteristic: .legible),
+               let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
+                selectedSubtitleID = group.options.firstIndex(of: selected)
+            } else {
+                selectedSubtitleID = nil
+            }
+        }
+    }
+
+    // MARK: - 轨道切换
+
+    func selectAudioTrack(id: Int) {
+        selectedAudioID = id
+        if usingFFmpeg {
+            ffmpeg?.selectAudio(streamIndex: id)
+        } else if let item = currentItem {
+            let asset = item.asset
+            Task { @MainActor in
+                if let group = try? await asset.loadMediaSelectionGroup(
+                    forMediaCharacteristic: .audible),
+                   group.options.indices.contains(id) {
+                    item.select(group.options[id], in: group)
+                }
+            }
+        }
+    }
+
+    func selectSubtitleTrack(id: Int?) {
+        selectedSubtitleID = id
+        if usingFFmpeg {
+            embeddedCues = []
+            ffmpeg?.selectSubtitle(streamIndex: id)
+        } else if let item = currentItem {
+            let asset = item.asset
+            Task { @MainActor in
+                if let group = try? await asset.loadMediaSelectionGroup(
+                    forMediaCharacteristic: .legible) {
+                    if let id, group.options.indices.contains(id) {
+                        item.select(group.options[id], in: group)
+                    } else {
+                        item.select(nil, in: group)
+                        embeddedSubtitleText = nil
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - 控制
 
     func play() {
-        player.rate = Float(desiredRate)
+        if usingFFmpeg {
+            ffmpeg?.play()
+        } else {
+            player.rate = Float(desiredRate)
+        }
         isPlaying = true
     }
 
     func pause() {
-        player.pause()
+        if usingFFmpeg {
+            ffmpeg?.pause()
+        } else {
+            player.pause()
+        }
         isPlaying = false
         saveProgress()
     }
@@ -231,8 +435,12 @@ final class PlayerEngine: ObservableObject {
     func seek(to seconds: Double) {
         let target = max(0, min(seconds, duration > 0 ? duration : seconds))
         currentTime = target
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero)
+        if usingFFmpeg {
+            ffmpeg?.seek(to: target)
+        } else {
+            player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                        toleranceBefore: .zero, toleranceAfter: .zero)
+        }
     }
 
     func seek(by delta: Double) {
@@ -241,7 +449,9 @@ final class PlayerEngine: ObservableObject {
 
     func setRate(_ rate: Double) {
         desiredRate = rate
-        if isPlaying {
+        if usingFFmpeg {
+            ffmpeg?.setRate(rate)
+        } else if isPlaying {
             player.rate = Float(rate)
         }
     }
@@ -256,28 +466,44 @@ final class PlayerEngine: ObservableObject {
         load(index: (currentIndex - 1 + items.count) % items.count, autoplay: true)
     }
 
-    func teardown() {
-        saveProgress()
+    private func teardownBackends() {
+        ffmpegTimer?.invalidate()
+        ffmpegTimer = nil
+        ffmpeg?.teardown()
+        ffmpeg = nil
         player.pause()
-        isPlaying = false
         statusObservation?.invalidate()
+        statusObservation = nil
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
+        if let currentItem {
+            currentItem.remove(videoOutput)
+            if let legibleOutput { currentItem.remove(legibleOutput) }
+        }
+        currentItem = nil
+        legibleOutput = nil
+        legibleDelegate = nil
+        player.replaceCurrentItem(with: nil)
+    }
+
+    func teardown() {
+        saveProgress()
+        teardownBackends()
+        isPlaying = false
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil
         }
-        if let currentItem {
-            currentItem.remove(videoOutput)
-        }
-        player.replaceCurrentItem(with: nil)
     }
 
     // MARK: - 帧输出
 
     func currentPixelBuffer() -> CVPixelBuffer? {
+        if usingFFmpeg {
+            return ffmpeg?.currentPixelBuffer()
+        }
         guard currentItem != nil else { return nil }
         let itemTime = videoOutput.itemTime(forHostTime: CACurrentMediaTime())
         guard videoOutput.hasNewPixelBuffer(forItemTime: itemTime) else { return nil }
@@ -289,7 +515,7 @@ final class PlayerEngine: ObservableObject {
     private func handleTimeUpdate(_ seconds: Double) {
         guard seconds.isFinite else { return }
         currentTime = seconds
-        if duration <= 0, let itemDuration = currentItem?.duration.seconds,
+        if !usingFFmpeg, duration <= 0, let itemDuration = currentItem?.duration.seconds,
            itemDuration.isFinite, itemDuration > 0 {
             duration = itemDuration
         }
@@ -313,6 +539,7 @@ final class PlayerEngine: ObservableObject {
             }
         case .off:
             isPlaying = false
+            if usingFFmpeg { ffmpeg?.pause() }
             // 播完清断点：记录位置为时长，续播逻辑会忽略接近结尾的位置
             if duration > 0 {
                 store.recordProgress(item: currentMediaItem,
@@ -325,5 +552,22 @@ final class PlayerEngine: ObservableObject {
         guard duration > 0, currentTime > 0 else { return }
         store.recordProgress(item: currentMediaItem,
                              position: currentTime, duration: duration, mode: nil)
+    }
+}
+
+/// AVFoundation 内嵌字幕文字回调。
+private final class LegibleDelegate: NSObject, AVPlayerItemLegibleOutputPushDelegate {
+    private let handler: (String?) -> Void
+    init(handler: @escaping (String?) -> Void) {
+        self.handler = handler
+    }
+    func legibleOutput(_ output: AVPlayerItemLegibleOutput,
+                       didOutputAttributedStrings strings: [NSAttributedString],
+                       nativeSampleBuffers: [CMSampleBuffer],
+                       forItemTime itemTime: CMTime) {
+        let text = strings.map { $0.string }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        handler(text.isEmpty ? nil : text)
     }
 }

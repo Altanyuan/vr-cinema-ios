@@ -76,7 +76,16 @@ struct PlayerView: View {
             }
         }
         .onChange(of: engine.currentTime) { _, time in
-            subtitleText = subtitleTrack?.text(at: time)
+            updateSubtitleText(at: time)
+        }
+        .onChange(of: engine.embeddedCues) { _, _ in
+            updateSubtitleText(at: engine.currentTime)
+        }
+        .onChange(of: engine.embeddedSubtitleText) { _, _ in
+            updateSubtitleText(at: engine.currentTime)
+        }
+        .onChange(of: engine.toastMessage) { _, message in
+            if let message { showToast(message) }
         }
         .onChange(of: engine.videoSize) { _, size in
             decideInitialModeIfNeeded(size: size)
@@ -238,19 +247,35 @@ struct PlayerView: View {
             .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
     }
 
+    /// 字幕显示优先级：外部同名/手动文件 > 内嵌字幕轨（FFmpeg cue 或系统 legible）。
+    private func updateSubtitleText(at time: Double) {
+        if let subtitleTrack {
+            subtitleText = subtitleTrack.text(at: time)
+        } else if !engine.embeddedCues.isEmpty {
+            subtitleText = SubtitleTrack(cues: engine.embeddedCues).text(at: time)
+        } else {
+            subtitleText = engine.embeddedSubtitleText
+        }
+    }
+
     private func loadAutoSubtitle() {
         subtitleTrack = nil
         subtitleText = nil
         if case .sandbox(let filename) = engine.currentMediaItem.source {
             let videoURL = LibraryStore.videosDirectory.appendingPathComponent(filename)
-            let srtURL = videoURL.deletingPathExtension().appendingPathExtension("srt")
-            if FileManager.default.fileExists(atPath: srtURL.path) {
-                subtitleTrack = SubtitleTrack.load(from: srtURL)
-                if subtitleTrack != nil {
+            for ext in ["ass", "srt", "ssa"] {
+                let subtitleURL = videoURL.deletingPathExtension()
+                    .appendingPathExtension(ext)
+                if FileManager.default.fileExists(atPath: subtitleURL.path),
+                   let track = SubtitleTrack.load(from: subtitleURL),
+                   !track.cues.isEmpty {
+                    subtitleTrack = track
                     showToast("已加载同名字幕")
+                    break
                 }
             }
         }
+        updateSubtitleText(at: engine.currentTime)
     }
 
     private func handleSubtitleImport(_ result: Result<URL, Error>) {
@@ -258,17 +283,23 @@ struct PlayerView: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let track = SubtitleTrack.load(from: url), !track.cues.isEmpty else {
-            showToast("字幕解析失败，仅支持 SRT")
+            showToast("字幕解析失败，支持 SRT / ASS（UTF-8 / GBK）")
             return
         }
         subtitleTrack = track
         subtitleText = track.text(at: engine.currentTime)
-        // 沙盒视频：把字幕存到视频同目录，下次自动匹配
+        // 沙盒视频：把字幕存到视频同目录（保留原扩展名），下次自动匹配
         if case .sandbox(let filename) = engine.currentMediaItem.source {
-            let destination = LibraryStore.videosDirectory
+            let ext = url.pathExtension.lowercased()
+            let base = LibraryStore.videosDirectory
                 .appendingPathComponent(filename)
                 .deletingPathExtension()
-                .appendingPathExtension("srt")
+            for oldExt in ["ass", "srt", "ssa"] where oldExt != ext {
+                try? FileManager.default.removeItem(
+                    at: base.appendingPathExtension(oldExt))
+            }
+            let destination = base.appendingPathExtension(
+                MediaFormats.subtitles.contains(ext) ? ext : "srt")
             try? FileManager.default.removeItem(at: destination)
             try? FileManager.default.copyItem(at: url, to: destination)
         }
@@ -348,12 +379,53 @@ struct PlayerView: View {
                     .font(.title3)
                     .hitArea44()
             }
+            if engine.audioTracks.count > 1 {
+                Menu {
+                    ForEach(engine.audioTracks) { track in
+                        Button {
+                            touch()
+                            engine.selectAudioTrack(id: track.id)
+                            showToast("音轨：\(track.displayTitle)")
+                        } label: {
+                            if engine.selectedAudioID == track.id {
+                                Label(track.displayTitle, systemImage: "checkmark")
+                            } else {
+                                Text(track.displayTitle)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "waveform")
+                        .font(.title3)
+                        .hitArea44()
+                }
+            }
             Menu {
-                Button("选择字幕文件（SRT）") { showSubtitleImporter = true }
-                if subtitleTrack != nil {
+                if !engine.subtitleTracks.isEmpty {
+                    Section("内嵌字幕") {
+                        ForEach(engine.subtitleTracks) { track in
+                            Button {
+                                touch()
+                                subtitleTrack = nil
+                                engine.selectSubtitleTrack(id: track.id)
+                                showToast("字幕：\(track.displayTitle)")
+                            } label: {
+                                if subtitleTrack == nil,
+                                   engine.selectedSubtitleID == track.id {
+                                    Label(track.displayTitle, systemImage: "checkmark")
+                                } else {
+                                    Text(track.displayTitle)
+                                }
+                            }
+                        }
+                    }
+                }
+                Button("选择字幕文件（SRT / ASS）") { showSubtitleImporter = true }
+                if subtitleTrack != nil || engine.selectedSubtitleID != nil {
                     Button("关闭字幕") {
                         subtitleTrack = nil
                         subtitleText = nil
+                        engine.selectSubtitleTrack(id: nil)
                     }
                 }
             } label: {

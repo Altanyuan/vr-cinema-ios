@@ -21,6 +21,18 @@ struct LibraryView: View {
 
     private let columns = [GridItem(.adaptive(minimum: 108), spacing: 10)]
 
+    /// M2 全格式导入：系统 movie 类型之外，按扩展名声明 MKV/AVI/WMV/FLV/
+    /// RMVB/TS/WebM 等与 SRT/ASS 字幕（可与视频一起多选导入自动匹配）。
+    static var importContentTypes: [UTType] {
+        var types: [UTType] = [.movie, .video, .audiovisualContent]
+        for ext in MediaFormats.allVideo.union(MediaFormats.subtitles) {
+            if let type = UTType(filenameExtension: ext) {
+                types.append(type)
+            }
+        }
+        return types
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -54,7 +66,7 @@ struct LibraryView: View {
                 sandboxItems = store.sandboxVideos()
             }
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [.movie],
+                          allowedContentTypes: Self.importContentTypes,
                           allowsMultipleSelection: true) { result in
                 handleImport(result)
             }
@@ -224,9 +236,13 @@ struct LibraryView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         guard case .success(let urls) = result else { return }
         var errors: [String] = []
+        var subtitleCount = 0
         for url in urls {
             do {
                 _ = try store.importFile(from: url)
+                if MediaFormats.subtitles.contains(url.pathExtension.lowercased()) {
+                    subtitleCount += 1
+                }
             } catch {
                 errors.append(error.localizedDescription)
             }
@@ -234,6 +250,8 @@ struct LibraryView: View {
         sandboxItems = store.sandboxVideos()
         if !errors.isEmpty {
             alertMessage = errors.joined(separator: "\n")
+        } else if subtitleCount > 0 {
+            alertMessage = "字幕已导入，播放同名视频时会自动加载。"
         }
     }
 
@@ -356,7 +374,7 @@ struct LinkSheet: View {
         NavigationStack {
             Form {
                 Section("视频链接") {
-                    TextField("http://192.168.1.x:端口/视频.mp4", text: $urlText)
+                    TextField("http://192.168.1.x:端口/视频.mkv", text: $urlText)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)

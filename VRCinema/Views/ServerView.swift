@@ -452,6 +452,9 @@ struct ServerView: View {
     /// 异步读每个视频时长填充列表，读不到就只显示大小，不阻塞。
     private func loadDurations() {
         for video in videos where durations[video.url] == nil {
+            // 只有系统格式能用 AVAsset 读时长；MKV 等全格式跳过，只显示大小
+            let ext = (video.name as NSString).pathExtension.lowercased()
+            guard MediaFormats.avFoundation.contains(ext) else { continue }
             guard let url = URL(string: "http://\(store.serverAddress)\(video.url)") else { continue }
             Task {
                 let asset = AVURLAsset(url: url)
