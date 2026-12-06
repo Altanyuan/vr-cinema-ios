@@ -119,33 +119,10 @@ struct PlayerView: View {
         .onChange(of: renderState.screenDistance) { _, value in
             store.virtualScreenDistance = value
         }
-        .onChange(of: renderState.glasses) { _, glasses in
-            gazeController.glassesMode = glasses
-            if !glasses { gazeController.closeMenu() }
-        }
-        .onChange(of: store.gazeSelectionOn) { _, on in
-            gazeController.gazeEnabled = on
-            if !on { gazeController.closeMenu() }
-        }
-        .onChange(of: store.nodConfirmOn) { _, on in
-            gazeController.nodEnabled = on
-        }
-        .onChange(of: engine.isPlaying) { _, playing in
-            gazeController.isPlaying = playing
-        }
-        // 注视菜单与手势/面板滑杆共用同一状态：任一处改动都同步到菜单显示
-        .onChange(of: engine.volume) { _, volume in
-            gazeController.volume = volume
-        }
-        .onChange(of: brightness) { _, value in
-            gazeController.brightness = value
-        }
-        .onChange(of: engine.desiredRate) { _, rate in
-            gazeController.rate = rate
-        }
-        .onChange(of: store.gazeMenuScale) { _, scale in
-            gazeController.menuScale = scale
-        }
+        .modifier(GazeSyncModifier(engine: engine, store: store,
+                                   renderState: renderState,
+                                   brightness: brightness,
+                                   controller: gazeController))
         .onReceive(hideTimer) { _ in
             if showControls, !showPanel, engine.isPlaying,
                Date().timeIntervalSince(lastInteraction) > 3 {
@@ -960,6 +937,47 @@ struct PlayerView: View {
         .padding(24)
         .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, 40)
+    }
+}
+
+/// 注视控制器状态同步（单独成 modifier，避免 PlayerView body
+/// 修饰符链过长导致编译器类型检查超时）。
+/// 注视菜单与手势/面板滑杆共用同一状态：任一处改动都同步到菜单显示。
+private struct GazeSyncModifier: ViewModifier {
+    let engine: PlayerEngine
+    let store: LibraryStore
+    let renderState: RenderState
+    let brightness: Double
+    let controller: GazeController
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: renderState.glasses) { _, glasses in
+                controller.glassesMode = glasses
+                if !glasses { controller.closeMenu() }
+            }
+            .onChange(of: store.gazeSelectionOn) { _, on in
+                controller.gazeEnabled = on
+                if !on { controller.closeMenu() }
+            }
+            .onChange(of: store.nodConfirmOn) { _, on in
+                controller.nodEnabled = on
+            }
+            .onChange(of: engine.isPlaying) { _, playing in
+                controller.isPlaying = playing
+            }
+            .onChange(of: engine.volume) { _, volume in
+                controller.volume = volume
+            }
+            .onChange(of: brightness) { _, value in
+                controller.brightness = value
+            }
+            .onChange(of: engine.desiredRate) { _, rate in
+                controller.rate = rate
+            }
+            .onChange(of: store.gazeMenuScale) { _, scale in
+                controller.menuScale = scale
+            }
     }
 }
 
