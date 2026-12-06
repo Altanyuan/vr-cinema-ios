@@ -995,7 +995,7 @@ final class FFmpegBackend {
         var swrInChannels: Int32 = 0
         defer {
             avcodec_free_context(&codec)
-            if let swr { swr_free(&swr) }
+            if swr != nil { swr_free(&swr) }
         }
 
         var currentGeneration = audioQueue.currentGeneration
