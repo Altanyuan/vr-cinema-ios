@@ -278,13 +278,11 @@ struct PlayerView: View {
     // MARK: - 控制条
 
     private var controlsOverlay: some View {
-        VStack {
+        VStack(spacing: 0) {
             topBar
             Spacer()
             bottomBar
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
         .background(
             LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.55)],
                            startPoint: .top, endPoint: .bottom)
@@ -294,12 +292,13 @@ struct PlayerView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 4) {
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.title3.weight(.semibold))
+                    .hitArea44()
             }
             Text(engine.currentMediaItem.title)
                 .font(.headline)
@@ -320,6 +319,7 @@ struct PlayerView: View {
             } label: {
                 Label(renderState.mode.title, systemImage: "view.3d")
                     .font(.subheadline.weight(.medium))
+                    .hitArea44()
             }
             Button {
                 touch()
@@ -333,6 +333,7 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: renderState.glasses ? "eyeglasses" : "eyeglasses.slash")
                     .font(.title3)
+                    .hitArea44()
             }
             Button {
                 touch()
@@ -345,6 +346,7 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "scope")
                     .font(.title3)
+                    .hitArea44()
             }
             Menu {
                 Button("选择字幕文件（SRT）") { showSubtitleImporter = true }
@@ -357,6 +359,7 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "captions.bubble")
                     .font(.title3)
+                    .hitArea44()
             }
             Button {
                 touch()
@@ -364,20 +367,26 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: "slider.horizontal.3")
                     .font(.title3)
+                    .hitArea44()
             }
         }
         .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+        .contentShape(Rectangle())
+        .onTapGesture { touch() }
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 6) {
             if engine.hasPrevious {
                 Button { touch(); engine.previous() } label: {
-                    Image(systemName: "backward.end.fill").font(.title3)
+                    Image(systemName: "backward.end.fill").font(.title3).hitArea44()
                 }
             }
             Button { touch(); engine.seek(by: -10) } label: {
-                Image(systemName: "gobackward.10").font(.title2)
+                Image(systemName: "gobackward.10").font(.title2).hitArea44()
             }
             Button {
                 touch()
@@ -385,13 +394,14 @@ struct PlayerView: View {
             } label: {
                 Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 34))
+                    .hitArea44()
             }
             Button { touch(); engine.seek(by: 10) } label: {
-                Image(systemName: "goforward.10").font(.title2)
+                Image(systemName: "goforward.10").font(.title2).hitArea44()
             }
             if engine.hasNext {
                 Button { touch(); engine.next() } label: {
-                    Image(systemName: "forward.end.fill").font(.title3)
+                    Image(systemName: "forward.end.fill").font(.title3).hitArea44()
                 }
             }
             Text(formatTime(scrubbing ? scrubValue : engine.currentTime))
@@ -410,6 +420,7 @@ struct PlayerView: View {
                     }
                 }
             )
+            .frame(height: 44)
             Text(formatTime(engine.duration))
                 .font(.caption.monospacedDigit())
             Menu {
@@ -428,6 +439,7 @@ struct PlayerView: View {
             } label: {
                 Text(rateLabel(engine.desiredRate))
                     .font(.subheadline.weight(.medium).monospacedDigit())
+                    .hitArea44()
             }
             Button {
                 touch()
@@ -437,9 +449,15 @@ struct PlayerView: View {
                 Image(systemName: engine.loopMode.systemImage)
                     .font(.title3)
                     .foregroundStyle(engine.loopMode == .off ? .white.opacity(0.55) : .yellow)
+                    .hitArea44()
             }
         }
         .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .contentShape(Rectangle())
+        .onTapGesture { touch() }
     }
 
     private func rateLabel(_ rate: Double) -> String {
@@ -542,5 +560,14 @@ struct PlayerView: View {
         .padding(24)
         .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, 40)
+    }
+}
+
+private extension View {
+    /// 图标按钮点击区放大到至少 44×44pt（视觉图标大小不变），
+    /// 避免点偏落到全屏手势层触发藏控制条/双击 seek。
+    func hitArea44() -> some View {
+        frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 }
