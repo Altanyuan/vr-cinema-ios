@@ -95,17 +95,18 @@ final class LibraryStore: ObservableObject {
         load()
     }
 
-    /// v0.9.0 巨幕构图默认值升级：旧版播放页一打开就会把当时
-    /// 默认值写回 UserDefaults，若不迁移，新默认值永远不生效。
-    /// 只迁移「仍等于 v0.8.x 旧默认」的场景；用户真正微调过的
-    /// 大小/距离（与旧默认不同）原样保留，不覆盖个人偏好。
+    /// 巨幕默认值迁移：v0.9.0 把默认构图放大并迁移过存储值，
+    /// 真机出现主屏竖条回归，v0.9.1 回退 v0.8.1 对齐默认值。
+    /// 只恢复「仍等于 v0.9.0 默认」的场景；用户真正微调过的
+    /// 大小/距离（与该组默认不同）原样保留，不覆盖个人偏好。
+    /// 没跑过 v0.9.0 的用户存储值本就是 v0.8.1 默认，不受影响。
     private func migrateVirtualSceneLayoutIfNeeded(_ defaults: UserDefaults) {
         let versionKey = "virtualSceneLayoutVersion"
-        guard defaults.integer(forKey: versionKey) < 2 else { return }
+        guard defaults.integer(forKey: versionKey) < 3 else { return }
         let oldDefaults: [(VirtualScene, Double, Double)] = [
-            (.cinema, 4.0, 4.4),
-            (.livingRoom, 3.2, 3.6),
-            (.outdoor, 5.2, 5.0),
+            (.cinema, 4.4, 4.3),
+            (.livingRoom, 3.4, 3.5),
+            (.outdoor, 5.3, 4.9),
         ]
         for (scene, oldSize, oldDistance) in oldDefaults {
             let sizeKey = "virtualScreenSize.\(scene.rawValue)"
@@ -121,10 +122,10 @@ final class LibraryStore: ObservableObject {
                              forKey: distanceKey)
             }
         }
-        defaults.set(2, forKey: versionKey)
+        defaults.set(3, forKey: versionKey)
     }
 
-    // MARK: - 每场景巨幕尺寸（按场景持久化，缺省用构图默认值）
+    // MARK: - 每场景巨幕尺寸（按场景持久化，缺省用对齐默认值）
 
     func screenSize(for scene: VirtualScene) -> Double {
         let key = "virtualScreenSize.\(scene.rawValue)"

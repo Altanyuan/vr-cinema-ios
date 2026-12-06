@@ -209,6 +209,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// 帧尺寸变化（换视频）时重置，避免上一条视频的黑边串到下一条。
     private var cropRect = SIMD4<Float>(0, 0, 1, 1)
     private var cropBufferSize = CGSize.zero
+    /// 首次成功检测到烧录黑边后直接吸附裁剪矩形，避免 EMA 慢收敛
+    /// 期间巨幕先按竖屏容器比例生成竖条、再慢慢变横（v0.9.0 真机
+    /// 反馈的主屏竖条即此 transient 与装饰层叠加观感）。
+    private var cropSnapped = false
+    private var cropDetectCount = 0
     /// 静图转3D：已提交深度推理的帧指针，同一张图只推理一次。
     private var lastDepthBuffer: UnsafeMutableRawPointer?
     private var lastResetBuffer: UnsafeMutableRawPointer?
@@ -317,8 +322,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                 if bufferSize != cropBufferSize {
                     cropBufferSize = bufferSize
                     cropRect = SIMD4<Float>(0, 0, 1, 1)
+                    cropSnapped = false
+                    cropDetectCount = 0
                 }
-                if cropActive, frameCounter % 30 == 0 {
+                // 未吸附前每 10 帧检测一次尽快定型，吸附后每 30 帧
+                // 跟随（同视频内黑边变化靠 EMA 平滑）。
+                if cropActive,
+                   frameCounter % (cropSnapped ? 30 : 10) == 0 {
                     updateCropRect(pixelBuffer: pixelBuffer)
                 }
                 let bufferAspect = Float(bufferWidth) / Float(bufferHeight)
@@ -479,6 +489,18 @@ final class Renderer: NSObject, MTKViewDelegate {
         let (top, bottom) = contentRange(rowBlack)
         let (left, right) = contentRange(colBlack)
         let target = SIMD4<Float>(left, top, right, bottom)
+        cropDetectCount += 1
+        if !cropSnapped {
+            if target != SIMD4<Float>(0, 0, 1, 1) {
+                // 首次检出黑边直接吸附，巨幕第一时间按画面比例生成
+                cropRect = target
+                cropSnapped = true
+                return
+            }
+            // 连续多次无黑边判定为真无黑边，转入低频跟随检测
+            if cropDetectCount >= 12 { cropSnapped = true }
+            return
+        }
         let alpha: Float = target == SIMD4<Float>(0, 0, 1, 1) ? 0.5 : 0.25
         cropRect += (target - cropRect) * alpha
         if cropRect.x < 0.004, cropRect.y < 0.004,

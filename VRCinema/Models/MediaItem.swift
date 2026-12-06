@@ -71,28 +71,28 @@ enum VirtualScene: Int, Codable, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    /// 每场景巨幕构图默认值（米）：v0.9.0 按坐姿重新测算——
-    /// 影院 4.4m/4.3m（水平视角约 54°，仍完整盖住照片原银幕）、
-    /// 客厅 3.4m/3.5m（约 52°，对准壁炉上方投影位）、户外
-    /// 5.3m/4.9m（约 57°，落在草原地平线上方）；屏幕中心只比
-    /// 水平视线高约 3–5°（中心高度见 Shaders.metal）。用户滑杆
-    /// 在此基础上微调并按场景持久化，「重置画面」回到当前场景
-    /// 的构图默认值。旧版默认值的迁移见 LibraryStore。
+    /// 每场景巨幕对齐默认值（米）：按真实环境照片里落位点测算，
+    /// 影院默认 4.0m/4.4m 完整盖住照片原银幕（16:9、2.39:1、4:3
+    /// 均覆盖，Python 投影复核），客厅对准壁炉上方投影位，户外
+    /// 落在草原地平线上方。用户滑杆在此基础上微调并按场景持久化，
+    /// 「重置画面」回到当前场景的对齐默认值。
+    /// v0.9.0 曾放大默认构图，真机回归后 v0.9.1 回退本组数值，
+    /// 已迁移用户的存储值由 LibraryStore 迁移恢复。
     var defaultScreenSize: Double {
         switch self {
         case .black: return 4.8
-        case .cinema: return 4.4
-        case .livingRoom: return 3.4
-        case .outdoor: return 5.3
+        case .cinema: return 4.0
+        case .livingRoom: return 3.2
+        case .outdoor: return 5.2
         }
     }
 
     var defaultScreenDistance: Double {
         switch self {
         case .black: return 4.2
-        case .cinema: return 4.3
-        case .livingRoom: return 3.5
-        case .outdoor: return 4.9
+        case .cinema: return 4.4
+        case .livingRoom: return 3.6
+        case .outdoor: return 5.0
         }
     }
 }

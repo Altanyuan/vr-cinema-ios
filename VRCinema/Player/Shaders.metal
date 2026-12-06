@@ -139,28 +139,20 @@ static ScreenMetrics makeScreenMetrics(constant Uniforms &u) {
     }
     ScreenMetrics metrics;
     metrics.halfSize = float2(width, height) * 0.5;
-    // 每场景巨幕中心高度（米）：按坐姿视线微调——屏幕中心只比
-    // 水平视线高约 3–5°，低头看前排/茶几、抬头看天花都自然；
-    // 与 Swift 侧 VirtualScene 默认大小/距离配套（影院 4.4/4.3、
-    // 客厅 3.4/3.5、户外 5.3/4.9），用户上下偏移在此基础上微调。
+    // 每场景巨幕中心高度（米）：对齐真实环境照片落位点——影院对准
+    // 原银幕中心、客厅对准壁炉上方投影位、户外落在地平线上方；
+    // 与 Swift 侧 VirtualScene 默认大小/距离配套（4.0/4.4、3.2/3.6、
+    // 5.2/5.0），用户上下偏移在此基础上微调。
+    // 注：v0.9.0 曾改中心高度/幕框宽/弧度半径并加安装结构，真机
+    // 出现主屏竖条+两侧残影回归，v0.9.1 屏幕几何全部回退 v0.8.1。
     float sceneCenterY = 0.18;
-    float frameWidth = 0.055;
-    if (u.scene == 1) {
-        sceneCenterY = 0.22;
-        frameWidth = 0.038;
-    } else if (u.scene == 2) {
-        sceneCenterY = 0.30;
-        frameWidth = 0.030;
-    } else if (u.scene == 3) {
-        sceneCenterY = 0.24;
-        frameWidth = 0.034;
-    }
+    if (u.scene == 1) sceneCenterY = 0.30;
+    else if (u.scene == 2) sceneCenterY = 0.35;
+    else if (u.scene == 3) sceneCenterY = 0.30;
     metrics.centerY = sceneCenterY + u.yOffset * 1.4;
     metrics.dist = dist;
-    // 弧度只保留轻微包裹感：半径放大后边缘前弯约减半，
-    // 避免屏幕像弯曲的播放器窗口，画面几何更接近真实幕布。
-    metrics.radius = max(width * 2.75, dist * 2.10);
-    metrics.frameWidth = frameWidth;
+    metrics.radius = max(width * 1.65, dist * 1.35);
+    metrics.frameWidth = 0.055;
     return metrics;
 }
 
@@ -207,13 +199,9 @@ static ScreenHit intersectScreen(float3 origin, float3 dir, ScreenMetrics metric
     result.q = float2(qx, qy);
     result.bezelDist = sdRoundBox(result.q * metrics.halfSize, metrics.halfSize, 0.035);
     float outerDist = sdRoundBox(result.q * metrics.halfSize,
-                                 metrics.halfSize + float2(metrics.frameWidth),
-                                 0.055);
+                                 metrics.halfSize + float2(0.055), 0.07);
     result.hit = outerDist < 0.0;
-    // glowHit 同时覆盖幕框外安装结构（影院遮幅/舞台口、客厅墙面
-    // 阴影与回音壁、户外支架），这些都锚定在巨幕平面上随转头移动。
-    result.glowHit = abs(qx) < 1.65 && abs(qy) < 1.85
-        && result.bezelDist < 1.10;
+    result.glowHit = abs(qx) < 1.55 && abs(qy) < 1.75 && result.bezelDist < 0.9;
     return result;
 }
 
@@ -279,109 +267,6 @@ static float screenGlowFactor(float3 pos, ScreenMetrics metrics) {
     float2 normalized = (pos.xy - float2(0.0, metrics.centerY))
         / max(metrics.halfSize * 1.65, float2(0.001));
     return exp(-dot(normalized, normalized));
-}
-
-/// 巨幕安装关系：在真实照片环境上补一层锚定巨幕平面的结构，
-/// 让屏幕像装进空间而不是漂浮窗口。影院是两侧遮幅幕布 + 上方
-/// 幔帘 + 下方舞台口；客厅是墙面投影阴影 + 壁挂回音壁；户外是
-/// 下方支架。全部 smoothstep 羽化、半透明融入照片，不堆装饰。
-static float3 applyScreenMount(float3 color, ScreenHit screen,
-                               ScreenMetrics metrics,
-                               constant Uniforms &u) {
-    float2 local = screen.q * metrics.halfSize;
-    float frame = metrics.frameWidth;
-    float outside = max(screen.bezelDist, 0.0);
-    float3 ambient = u.ambientColor.rgb * u.ambientColor.w;
-
-    // 墙面/幕后投影阴影：略向右下偏移，边缘大范围柔化。
-    float2 shadowOffset = u.scene == 2 ? float2(0.045, -0.065)
-                                       : float2(0.020, -0.050);
-    float shadowDist = sdRoundBox(local - shadowOffset,
-                                  metrics.halfSize + float2(frame), 0.055);
-    float shadow = exp(-max(shadowDist, 0.0)
-                       * (u.scene == 2 ? 5.5 : 7.0));
-    float shadowGate = smoothstep(frame * 0.45, frame * 1.15,
-                                  screen.bezelDist);
-    float shadowStrength = u.scene == 2 ? 0.34
-        : (u.scene == 1 ? 0.26 : 0.20);
-    color *= 1.0 - shadow * shadowGate * shadowStrength;
-
-    // 幕后洗光：银幕平均色在框外形成宽而柔的漫射，不做硬光晕圈。
-    float wash = exp(-outside * (u.scene == 1 ? 1.15 : 1.35));
-    float washStrength = u.scene == 1 ? 0.105
-        : (u.scene == 2 ? 0.130 : 0.060);
-    color += ambient * wash * washStrength;
-
-    if (u.scene == 1) {
-        float sideInner = metrics.halfSize.x + frame;
-        float sideOuter = metrics.halfSize.x + 0.62;
-        float sideMask = smoothstep(sideInner, sideInner + 0.035,
-                                    abs(local.x))
-            * (1.0 - smoothstep(sideOuter - 0.18, sideOuter, abs(local.x)))
-            * (1.0 - smoothstep(metrics.halfSize.y + 0.16,
-                                metrics.halfSize.y + 0.34,
-                                abs(local.y - 0.02)));
-        float topInner = metrics.halfSize.y + frame;
-        float valanceEdge = topInner + 0.025 * sin(local.x * 7.0);
-        float valanceMask = smoothstep(valanceEdge, valanceEdge + 0.035,
-                                       local.y)
-            * (1.0 - smoothstep(topInner + 0.28, topInner + 0.44, local.y))
-            * (1.0 - smoothstep(metrics.halfSize.x + 0.46,
-                                metrics.halfSize.x + 0.68, abs(local.x)));
-        float fold = 0.70 + 0.30 * sin(abs(local.x) * 34.0
-                                       + sin(local.y * 2.0) * 0.7);
-        float3 curtain = float3(0.055, 0.012, 0.018) * fold
-            + ambient * exp(-max(abs(local.x) - sideInner, 0.0) * 3.0)
-                * 0.10;
-        color = mix(color, curtain,
-                    clamp(max(sideMask, valanceMask), 0.0, 1.0) * 0.88);
-
-        // 舞台口下沿：暗色台口承接幕布，银幕光在台面附近漫开。
-        float bottomInner = -metrics.halfSize.y - frame;
-        float apronMask = smoothstep(bottomInner - 0.44,
-                                     bottomInner - 0.30, local.y)
-            * (1.0 - smoothstep(bottomInner - 0.035, bottomInner, local.y))
-            * (1.0 - smoothstep(metrics.halfSize.x + 0.42,
-                                metrics.halfSize.x + 0.68, abs(local.x)));
-        float3 apron = float3(0.034, 0.026, 0.024)
-            + ambient * exp(-abs(local.y - bottomInner) * 4.0) * 0.16;
-        color = mix(color, apron, apronMask * 0.86);
-
-        // 幕框外一线暖色描边，像舞台口的木质/金属收边。
-        float trim = exp(-abs(screen.bezelDist - frame) * 95.0);
-        color += float3(0.36, 0.22, 0.10) * trim * 0.34;
-    } else if (u.scene == 2) {
-        // 壁挂关系：屏幕下方一条回音壁，位置随巨幕走；
-        // 壁炉暖光留在更下方，不与屏幕安装结构打架。
-        float barY = -metrics.halfSize.y - frame - 0.105;
-        float barHalfWidth = min(metrics.halfSize.x * 0.58, 1.05);
-        float barMask = rectMask(local, float2(0.0, barY),
-                                 float2(barHalfWidth, 0.045), 0.018);
-        float3 barColor = float3(0.030, 0.031, 0.036)
-            + ambient * 0.05;
-        color = mix(color, barColor, barMask * 0.92);
-        float led = discGlow(local,
-                             float2(barHalfWidth * 0.72, barY), 0.018);
-        color += float3(0.25, 0.55, 0.38) * led * barMask * 0.35;
-    } else if (u.scene == 3) {
-        // 户外投影幕支架：横杆 + 两根立柱，半透明暗色不抢夜景。
-        float bottomInner = -metrics.halfSize.y - frame;
-        float crossbar = rectMask(local,
-                                  float2(0.0, bottomInner - 0.055),
-                                  float2(metrics.halfSize.x * 0.82, 0.030),
-                                  0.012);
-        float postX = metrics.halfSize.x * 0.72;
-        float postL = rectMask(local,
-                               float2(-postX, bottomInner - 0.52),
-                               float2(0.035, 0.47), 0.012);
-        float postR = rectMask(local,
-                               float2(postX, bottomInner - 0.52),
-                               float2(0.035, 0.47), 0.012);
-        float standMask = clamp(max(crossbar, max(postL, postR)), 0.0, 1.0);
-        color = mix(color, float3(0.018, 0.020, 0.024),
-                    standMask * 0.82);
-    }
-    return color;
 }
 
 // MARK: - 影院
@@ -1133,14 +1018,15 @@ fragment float4 fragmentMain(VertexOut in [[stage_in]],
         } else {
             chosenT = env.t;
             color = env.color;
-            // 安装结构 + 银幕外溢光：先补遮幅/舞台口/墙面阴影等
-            // 安装关系，再叠宽而柔的平均色漫射；接触阴影已并入
-            // applyScreenMount，不再用硬光晕圈把屏幕框出来。
+            // 银幕外溢光晕落在场景上：紧贴边框先压一道接触阴影把
+            // 巨幕“钉”进环境，再叠宽窄两层平均色光晕模拟幕布发光。
+            // （v0.9.0 的遮幅/舞台口/回音壁等安装结构已在 v0.9.1
+            // 移除：用户反馈两侧残影，先保证只有一个主播放画面。）
             if (screen.glowHit && screen.t < env.t) {
-                color = applyScreenMount(color, screen, metrics, u);
                 float outside = max(screen.bezelDist, 0.0);
-                float halo = (exp(-outside * 1.35) * 0.16
-                              + exp(-outside * 5.0) * 0.13)
+                color *= 1.0 - exp(-outside * 16.0) * 0.30;
+                float halo = (exp(-outside * 2.0) * 0.30
+                              + exp(-outside * 6.5) * 0.24)
                     * u.ambientColor.w;
                 color += u.ambientColor.rgb * halo;
             }
