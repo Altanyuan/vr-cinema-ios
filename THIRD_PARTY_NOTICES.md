@@ -63,7 +63,7 @@
   `scripts/fetch-environment-assets.sh`，从 Poly Haven 官方
   直链（dl.polyhaven.org）下载上述文件、逐个校验 SHA-256，
   再由 `scripts/process-environment-assets.swift` 用系统
-  ImageIO 降采样为 6144×3072、JPEG 质量 0.88 并剥离元数据，
+  ImageIO 降采样为 6144×3072、JPEG 质量 0.78 并剥离元数据，
   以 `env-cinema.jpg` / `env-living-room.jpg` / `env-outdoor.jpg`
   打进 App（三张合计断言 < 15MiB）。运行时在 shader 中逐场景
   压暗、降饱和并叠加银幕平均色染色。

@@ -3,7 +3,7 @@
 #
 # 素材不入仓：CI 从 Poly Haven 官方直链下载 8K tonemapped JPG
 # （8192×4096 等距柱状图），逐个校验 SHA-256 后用系统 ImageIO
-# 降采样为 6144×3072 / JPEG q0.88 放进 VRCinema/Resources/
+# 降采样为 6144×3072 / JPEG q0.78 放进 VRCinema/Resources/
 # 随 App 打包（离线可用）。三张处理后总增量断言 < 15MiB。
 # 来源、作者与许可证见 THIRD_PARTY_NOTICES.md。
 #

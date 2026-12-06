@@ -48,7 +48,7 @@ M3 SMB / WebDAV 暂缓不做（服务器页 HTTP 文件夹浏览已覆盖连盒�
 - Swift + SwiftUI，iOS 17+，Metal 渲染 VR 画面，AVFoundation 硬解 + FFmpeg 全格式解码，CoreMotion 陀螺仪。
 - 工程由 XcodeGen 生成：仓库只放 `project.yml`，本地或 CI 执行 `xcodegen generate` 后打开 `VRCinema.xcodeproj`。
 - 转3D 深度模型不入仓：CI 运行 `scripts/fetch-depth-model.sh`，按固定 revision 从 Hugging Face 下载 Apple 官方 Core ML 版 Depth Anything V2 Small（Apache-2.0，约 49.8MB）并校验 SHA-256 后打进 App，声明见 `THIRD_PARTY_NOTICES.md`。
-- 环境照片不入仓：CI 运行 `scripts/fetch-environment-assets.sh`，从 Poly Haven 官方直链下载三张 CC0 8K tonemapped JPG、校验 SHA-256、降采样 6144×3072（JPEG q0.88，三张合计断言 <15MiB）后打进 App，按脚本哈希缓存，声明见 `THIRD_PARTY_NOTICES.md`。
+- 环境照片不入仓：CI 运行 `scripts/fetch-environment-assets.sh`，从 Poly Haven 官方直链下载三张 CC0 8K tonemapped JPG、校验 SHA-256、降采样 6144×3072（JPEG q0.78，三张合计断言 <15MiB）后打进 App，按脚本哈希缓存，声明见 `THIRD_PARTY_NOTICES.md`。
 - FFmpeg 不用预编译二进制：CI 运行 `scripts/build-ffmpeg.sh`，从官方 FFmpeg 7.1.1 源码（SHA-256 固定校验）交叉编译 iOS arm64 静态库（LGPL-2.1、仅解码白名单、无 GPL 组件），按脚本哈希缓存。第三方声明见 `THIRD_PARTY_NOTICES.md`。
 - CI：push 到 main 后 GitHub Actions（macos-15）自动编译未签名 IPA，上传 artifact 并发布到 Release `v0.8.0`。
 

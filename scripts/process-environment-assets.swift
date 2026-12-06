@@ -1,6 +1,6 @@
 #!/usr/bin/env swift
 // 把 Poly Haven 8K tonemapped JPG（8192×4096）降采样为
-// 6144×3072、JPEG 质量 0.88 的环境 skybox，并剥离源图元数据。
+// 6144×3072、JPEG 质量 0.78 的环境 skybox，并剥离源图元数据。
 // 由 scripts/fetch-environment-assets.sh 在 CI（macos-15）调用；
 // 只用系统 ImageIO，不依赖第三方工具。
 import Foundation
@@ -45,11 +45,11 @@ guard let destination = CGImageDestinationCreateWithURL(
     exit(1)
 }
 let properties: [CFString: Any] = [
-    kCGImageDestinationLossyCompressionQuality: 0.88
+    kCGImageDestinationLossyCompressionQuality: 0.78
 ]
 CGImageDestinationAddImage(destination, image, properties as CFDictionary)
 guard CGImageDestinationFinalize(destination) else {
     FileHandle.standardError.write(Data("cannot write \(outputURL.path)\n".utf8))
     exit(1)
 }
-print("processed \(outputURL.lastPathComponent): 6144x3072 JPEG q0.88")
+print("processed \(outputURL.lastPathComponent): 6144x3072 JPEG q0.78")
