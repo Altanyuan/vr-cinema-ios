@@ -27,6 +27,10 @@ final class LibraryStore: ObservableObject {
     @Published var serverAddress: String {
         didSet { UserDefaults.standard.set(serverAddress, forKey: "serverAddress") }
     }
+    /// 服务器页默认打开的文件夹（浏览逻辑路径，如 DATA/Downloads，空串为根）。
+    @Published var serverDefaultPath: String {
+        didSet { UserDefaults.standard.set(serverDefaultPath, forKey: "serverDefaultPath") }
+    }
 
     private struct Persisted: Codable {
         var history: [HistoryRecord]
@@ -41,6 +45,7 @@ final class LibraryStore: ObservableObject {
         subtitleSize = defaults.object(forKey: "subtitleSize") as? Double ?? 20
         subtitleBottom = defaults.object(forKey: "subtitleBottom") as? Double ?? 56
         serverAddress = defaults.string(forKey: "serverAddress") ?? "192.168.1.12:18081"
+        serverDefaultPath = defaults.string(forKey: "serverDefaultPath") ?? "DATA/Downloads"
         load()
     }
 

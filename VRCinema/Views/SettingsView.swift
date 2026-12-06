@@ -68,7 +68,16 @@ struct SettingsView: View {
                             .textInputAutocapitalization(.never)
                             .keyboardType(.URL)
                     }
-                    Text("服务器页从这个地址拉盒子里的视频列表，手机和盒子需在同一 WiFi。")
+                    HStack {
+                        Text("默认文件夹")
+                        Spacer()
+                        Text(store.serverDefaultPath.isEmpty
+                             ? "玩客云"
+                             : "玩客云/\(store.serverDefaultPath)")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text("服务器页从这个地址逐级浏览盒子文件夹找视频，手机和盒子需在同一 WiFi。在服务器页点面包屑旁的图钉可把当前文件夹设为默认，打开服务器页直接到那里。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
