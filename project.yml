@@ -15,7 +15,7 @@ targets:
       properties:
         CFBundleDisplayName: VRCinema
         CFBundleShortVersionString: "0.9.2"
-        CFBundleVersion: "12"
+        CFBundleVersion: "13"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
