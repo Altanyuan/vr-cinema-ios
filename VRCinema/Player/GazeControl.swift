@@ -149,6 +149,8 @@ final class GazeController: ObservableObject {
     private var shakeStartTime = Date.distantPast
 
     private var gestureCooldownUntil = Date.distantPast
+    /// 菜单关闭后点头唤出的冷却，防摇头关闭的余震/连点误重开。
+    private var nodSummonCooldownUntil = Date.distantPast
 
     /// 菜单默认落在准星下方，低头少许即可瞄准。
     private static let baseOffsetY: CGFloat = 30
@@ -260,7 +262,9 @@ final class GazeController: ObservableObject {
     }
 
     func openMenu(viaLookDown: Bool) {
-        guard gazeEnabled, glassesMode, hasPose else { return }
+        // 不再要求 hasPose：姿态还没来时菜单也应能被单击唤出
+        // （锚点先用 0，姿态到达后偏移自然接上），避免静默无反应。
+        guard gazeEnabled, glassesMode else { return }
         anchorYaw = lastYaw
         // 低头唤出时把锚点抬高：抬头回正过程中菜单扫入准星，
         // 不必继续低头瞄准。
@@ -290,6 +294,9 @@ final class GazeController: ObservableObject {
         reopenCooldownUntil = Date().addingTimeInterval(1.5)
         lookDownArmed = false
         lookDownSince = nil
+        // 点头唤出冷却 + 基线重置到当前姿态，防关闭余震误重开
+        nodSummonCooldownUntil = Date().addingTimeInterval(1.2)
+        nodBaseline = lastPitch
     }
 
     /// 回正后菜单锚点跟随当前姿态，避免菜单被甩出视野。
@@ -324,6 +331,18 @@ final class GazeController: ObservableObject {
 
         if !menuVisible {
             updateLookDownWake(pitch: pitch, now: now)
+            if menuVisible { return }
+            // 菜单关闭时点头唤出（打开时点头仍是确认、摇头仍是关闭）。
+            // 沿用同一点头检测（快速下压 ≥7.5° 后回升），正常转头
+            // 看片速度慢、无急回升不误弹；基线太低（已在低头看下方）
+            // 时不走点头唤出，交给低头唤出，避免双重触发。
+            if nodEnabled, now >= gestureCooldownUntil,
+               now >= nodSummonCooldownUntil,
+               abs(nodBaseline) < 0.45,
+               detectNod(pitch: pitch, pitchVelocity: pitchVelocity, now: now) {
+                gestureCooldownUntil = now.addingTimeInterval(1.2)
+                openMenu(viaLookDown: false)
+            }
             return
         }
 
@@ -354,16 +373,20 @@ final class GazeController: ObservableObject {
         }
     }
 
+    /// 低头唤出：pitch 符号经 MotionManager.headYawPitch 对照确认——
+    /// pitch = asin(前向向量 y)，抬头为正、低头为负，与 shader
+    /// orientRay 同映射。阈值约 -27°（-0.47 rad）停留 0.5 秒唤出，
+    /// 比旧版 -35°/0.7 秒顺手；抬头回到 -17° 以上重新武装。
     private func updateLookDownWake(pitch: Double, now: Date) {
-        if pitch > -0.35 {
+        if pitch > -0.30 {
             lookDownArmed = true
             lookDownSince = nil
             return
         }
         guard lookDownArmed, now >= reopenCooldownUntil else { return }
-        if pitch < -0.62 {
+        if pitch < -0.47 {
             if let since = lookDownSince {
-                if now.timeIntervalSince(since) >= 0.7 {
+                if now.timeIntervalSince(since) >= 0.5 {
                     lookDownArmed = false
                     lookDownSince = nil
                     openMenu(viaLookDown: true)

@@ -234,38 +234,71 @@ struct PlayerView: View {
 
     // MARK: - 手势层
 
-    private var gestureLayer: some View {
-        Color.clear
-            .contentShape(Rectangle())
-            .gesture(
-                SpatialTapGesture(count: 2)
-                    .onEnded { value in
-                        touch()
-                        let width = UIScreen.main.bounds.width
-                        if value.location.x < width / 2 {
-                            engine.seek(by: -10)
-                            showToast("-10 秒")
-                        } else {
-                            engine.seek(by: 10)
-                            showToast("+10 秒")
-                        }
-                    }
-                    .exclusively(before:
-                        SpatialTapGesture(count: 1)
-                            .onEnded { _ in
-                                touch()
-                                if renderState.glasses, store.gazeSelectionOn {
-                                    // 眼镜模式单击唤出/关闭注视菜单
-                                    showControls = false
-                                    showPanel = false
-                                    gazeController.toggleMenu()
-                                } else {
-                                    withAnimation { showControls.toggle() }
-                                    if !showControls { showPanel = false }
-                                }
+    /// 单击处理：眼镜模式+注视开时可靠唤出/关闭注视菜单，
+    /// 唤出前先同步控制器开关状态，防同步滞后导致静默无反应。
+    private func handleSingleTap() {
+        touch()
+        if renderState.glasses, store.gazeSelectionOn {
+            showControls = false
+            showPanel = false
+            gazeController.glassesMode = true
+            gazeController.gazeEnabled = true
+            gazeController.nodEnabled = store.nodConfirmOn
+            gazeController.toggleMenu()
+        } else {
+            withAnimation { showControls.toggle() }
+            if !showControls { showPanel = false }
+        }
+    }
+
+    /// 控制条空白区点击：眼镜模式下同样唤出/关闭注视菜单，
+    /// 不让吸收点击的控制条把唤出动作吃掉（按钮本身仍优先）。
+    private func handleBarTap() {
+        if renderState.glasses, store.gazeSelectionOn {
+            handleSingleTap()
+        } else {
+            touch()
+        }
+    }
+
+    @ViewBuilder
+    private var tapLayer: some View {
+        if renderState.glasses, store.gazeSelectionOn {
+            // 眼镜模式只挂单击：双击 seek 的排他手势会延迟单击，
+            // 用户连点时第二下被判成双击 seek，菜单永远唤不出来。
+            // 眼镜模式快进快退走注视菜单按钮与快速横滑，不缺入口。
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    SpatialTapGesture(count: 1)
+                        .onEnded { _ in handleSingleTap() }
+                )
+        } else {
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    SpatialTapGesture(count: 2)
+                        .onEnded { value in
+                            touch()
+                            let width = UIScreen.main.bounds.width
+                            if value.location.x < width / 2 {
+                                engine.seek(by: -10)
+                                showToast("-10 秒")
+                            } else {
+                                engine.seek(by: 10)
+                                showToast("+10 秒")
                             }
-                    )
-            )
+                        }
+                        .exclusively(before:
+                            SpatialTapGesture(count: 1)
+                                .onEnded { _ in handleSingleTap() }
+                        )
+                )
+        }
+    }
+
+    private var gestureLayer: some View {
+        tapLayer
             .gesture(
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
@@ -559,6 +592,7 @@ struct PlayerView: View {
             Button {
                 touch()
                 renderState.glasses.toggle()
+                gazeController.glassesMode = renderState.glasses
                 showToast(renderState.glasses ? "眼镜模式开" : "眼镜模式关")
                 if renderState.glasses {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -651,7 +685,7 @@ struct PlayerView: View {
         .padding(.top, 10)
         .padding(.bottom, 6)
         .contentShape(Rectangle())
-        .onTapGesture { touch() }
+        .onTapGesture { handleBarTap() }
     }
 
     private var bottomBar: some View {
@@ -733,7 +767,7 @@ struct PlayerView: View {
         .padding(.top, 6)
         .padding(.bottom, 10)
         .contentShape(Rectangle())
-        .onTapGesture { touch() }
+        .onTapGesture { handleBarTap() }
     }
 
     private func rateLabel(_ rate: Double) -> String {

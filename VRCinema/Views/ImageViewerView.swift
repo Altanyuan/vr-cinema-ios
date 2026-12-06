@@ -205,22 +205,37 @@ struct ImageViewerView: View {
 
     // MARK: - 手势层
 
+    /// 单击处理：眼镜模式+注视开时唤出/关闭注视菜单，
+    /// 唤出前先同步控制器开关状态，防同步滞后静默无反应。
+    private func handleSingleTap() {
+        touch()
+        if renderState.glasses, store.gazeSelectionOn {
+            showControls = false
+            showPanel = false
+            gazeController.glassesMode = true
+            gazeController.gazeEnabled = true
+            gazeController.nodEnabled = store.nodConfirmOn
+            gazeController.toggleMenu()
+        } else {
+            withAnimation { showControls.toggle() }
+            if !showControls { showPanel = false }
+        }
+    }
+
+    private func handleBarTap() {
+        if renderState.glasses, store.gazeSelectionOn {
+            handleSingleTap()
+        } else {
+            touch()
+        }
+    }
+
     private var gestureLayer: some View {
         Color.clear
             .contentShape(Rectangle())
             .gesture(
                 SpatialTapGesture(count: 1)
-                    .onEnded { _ in
-                        touch()
-                        if renderState.glasses, store.gazeSelectionOn {
-                            showControls = false
-                            showPanel = false
-                            gazeController.toggleMenu()
-                        } else {
-                            withAnimation { showControls.toggle() }
-                            if !showControls { showPanel = false }
-                        }
-                    }
+                    .onEnded { _ in handleSingleTap() }
             )
             .gesture(
                 DragGesture(minimumDistance: 12)
@@ -356,6 +371,7 @@ struct ImageViewerView: View {
             Button {
                 touch()
                 renderState.glasses.toggle()
+                gazeController.glassesMode = renderState.glasses
                 showToast(renderState.glasses ? "眼镜模式开" : "眼镜模式关")
                 if renderState.glasses {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -390,7 +406,7 @@ struct ImageViewerView: View {
         .padding(.top, 10)
         .padding(.bottom, 6)
         .contentShape(Rectangle())
-        .onTapGesture { touch() }
+        .onTapGesture { handleBarTap() }
     }
 
     private var bottomBar: some View {
@@ -448,7 +464,7 @@ struct ImageViewerView: View {
         .padding(.top, 6)
         .padding(.bottom, 10)
         .contentShape(Rectangle())
-        .onTapGesture { touch() }
+        .onTapGesture { handleBarTap() }
     }
 
     // MARK: - 模式 / 场景 / 间隔
